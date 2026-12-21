@@ -39,9 +39,7 @@ fn intern_str(strings: &'static StringTable, s: impl Into<String>) -> Str {
                 table.get(&s).unwrap()
             }
         };
-        Str {
-            ptr: stored.as_str(),
-        }
+        Str::new(stored)
     })
 }
 
@@ -70,10 +68,16 @@ pub mod string {
     /// in the managed heap.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Str {
-        pub(super) ptr: *const str,
+        ptr: *const str,
     }
 
     impl Str {
+        pub(super) fn new(s: &str) -> Self {
+            Self {
+                ptr: s as *const str,
+            }
+        }
+
         pub fn as_str(&self) -> &str {
             // SAFETY:
             // There's no way to change where the pointer points to, and the
@@ -90,7 +94,7 @@ pub mod string {
         }
 
         pub fn len(&self) -> usize {
-            self.as_str().len()
+            (self.ptr as *const [u8]).len()
         }
     }
 

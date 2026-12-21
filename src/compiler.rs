@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-use std::collections::HashSet;
 use std::iter::Peekable;
 
 use crate::alloc;
@@ -7,10 +5,6 @@ use crate::chunk::{Chunk, OpCode};
 use crate::errors::LocationContext;
 use crate::token::{Token, TokenType};
 use crate::value::Value;
-
-thread_local! {
-    static STRINGS: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::default());
-}
 
 pub fn compile(source: &str, chunk: &mut Chunk) -> color_eyre::Result<()> {
     Parser::parse(source, chunk)
