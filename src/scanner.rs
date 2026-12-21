@@ -1,7 +1,7 @@
 use std::iter::{FusedIterator, Peekable};
 use std::str::CharIndices;
 
-use crate::errors::LocationContext;
+use crate::errors::located;
 use crate::token::{Token, TokenType};
 
 #[derive(Debug)]
@@ -70,7 +70,7 @@ impl Iterator for Scanner<'_> {
             '0'..='9' => self.number(),
             '_' | 'a'..='z' | 'A'..='Z' => self.identifier(),
             _ => {
-                let err = format!("unexpected character '{c}'").at(self.line);
+                let err = located!("unexpected character '{c}'", self.line);
                 return Some(Err(err.into()));
             }
         };
@@ -136,7 +136,7 @@ impl<'source> Scanner<'source> {
             }
         }
         let Some((offset, _)) = self.next_char_eq('"') else {
-            let err = "unterminated string".at(self.line);
+            let err = located!("unterminated string", self.line);
             return Err(err.into());
         };
         let token = self.make_token(TokenType::STRING, offset + 1);
@@ -188,6 +188,7 @@ mod tests {
     use rstest::rstest;
 
     use super::{Scanner, Token, TokenType};
+    use crate::errors::{StringError, assert_located};
 
     fn assert_eof_then_none(scanner: &mut Scanner<'_>) {
         assert!(scanner.next().unwrap().unwrap().typ() == TokenType::EOF);
@@ -212,7 +213,7 @@ mod tests {
     fn scanner_next_returns_unexpected_character_error() {
         let mut scanner = Scanner::new("@");
         let err = scanner.next().unwrap().unwrap_err();
-        assert_eq!(err.to_string(), "[line 1] error: unexpected character '@'");
+        assert_located::<StringError>(err, 1, "unexpected character '@'");
         assert_eof_then_none(&mut scanner);
     }
 
@@ -375,10 +376,7 @@ mod tests {
         let mut scanner = Scanner::new(source);
 
         let err = scanner.next().unwrap().unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            format!("[line {line}] error: unterminated string")
-        );
+        assert_located::<StringError>(err, line, "unterminated string");
         assert_eof_then_none(&mut scanner);
     }
 

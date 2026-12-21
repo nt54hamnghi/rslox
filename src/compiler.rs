@@ -2,7 +2,7 @@ use std::iter::Peekable;
 
 use crate::alloc;
 use crate::chunk::Chunk;
-use crate::errors::LocationContext;
+use crate::errors::located;
 use crate::opcode::OpCode;
 use crate::token::{Token, TokenType};
 use crate::value::Value;
@@ -131,8 +131,8 @@ impl<'source, 'chunk> Parser<'source, 'chunk> {
         self.emit_constant(string.into());
     }
 
-    fn consume(&mut self, token_type: TokenType, msg: &str) -> color_eyre::Result<()> {
-        if self.scanner.next_if(|t| t.typ() == token_type).is_none() {
+    fn consume(&mut self, typ: TokenType, msg: &str) -> color_eyre::Result<()> {
+        if self.scanner.next_if(|t| t.typ() == typ).is_none() {
             return Err(self.error_at(self.current, msg));
         };
         Ok(())
@@ -155,12 +155,13 @@ impl<'source, 'chunk> Parser<'source, 'chunk> {
     }
 
     fn error_at(&self, token: Token, msg: &str) -> color_eyre::Report {
-        let span = match token.typ() {
+        let line = token.line();
+        let site = match token.typ() {
             TokenType::EOF => "end",
             _ => token.lexeme(self.source),
         };
 
-        msg.at_site(token.line(), span).into()
+        located!(msg, line).at(site).into()
     }
 }
 

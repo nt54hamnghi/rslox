@@ -2,7 +2,7 @@ use crate::alloc::heap::Heap;
 use crate::alloc::stack::Stack;
 use crate::chunk::{Chunk, decode_u24_le};
 use crate::compiler::compile;
-use crate::errors::{Error, LocationContext};
+use crate::errors::{Error, located};
 use crate::opcode::OpCode;
 use crate::value::Value;
 
@@ -164,7 +164,7 @@ impl<'chunk> VM<'chunk> {
 
     fn error(&mut self, msg: &str) -> color_eyre::Report {
         let line = self.chunk.get_line(self.ip - 1);
-        msg.at(line).into()
+        located!(msg, line).into()
     }
 
     #[cfg(feature = "trace")]
@@ -180,6 +180,7 @@ impl<'chunk> VM<'chunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::{StringError, assert_located};
 
     use rstest::rstest;
 
@@ -385,11 +386,10 @@ mod tests {
         vm.stack.push(Value::Nil).unwrap();
         vm.stack.push(operand).unwrap();
 
-        let res = vm.run();
-        assert!(matches!(&res, Err(Error::Runtime(_))));
-
-        let err = res.unwrap_err();
-        assert_eq!(err.to_string(), "[line 1] error: operand must be a number");
+        let Error::Runtime(err) = vm.run().unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+        assert_located::<StringError>(err, 1, "operand must be a number");
 
         assert!(vm.stack.is_empty());
     }
@@ -410,12 +410,10 @@ mod tests {
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
 
-        let err = vm.run().unwrap_err();
-        assert!(matches!(&err, Error::Runtime(_)));
-        assert_eq!(
-            err.to_string(),
-            "[line 1] error: both operands must be numbers or strings"
-        );
+        let Error::Runtime(err) = vm.run().unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+        assert_located::<StringError>(err, 1, "both operands must be numbers or strings");
         assert!(vm.stack.is_empty());
     }
 
@@ -446,12 +444,10 @@ mod tests {
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
 
-        let err = vm.run().unwrap_err();
-        assert!(matches!(&err, Error::Runtime(_)));
-        assert_eq!(
-            err.to_string(),
-            "[line 1] error: both operands must be numbers"
-        );
+        let Error::Runtime(err) = vm.run().unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+        assert_located::<StringError>(err, 1, "both operands must be numbers");
         assert!(vm.stack.is_empty());
     }
 
