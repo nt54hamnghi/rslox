@@ -1,8 +1,9 @@
 use std::iter::Peekable;
 
 use crate::alloc;
-use crate::chunk::{Chunk, OpCode};
+use crate::chunk::Chunk;
 use crate::errors::LocationContext;
+use crate::opcode::OpCode;
 use crate::token::{Token, TokenType};
 use crate::value::Value;
 
@@ -281,12 +282,9 @@ impl std::iter::FusedIterator for Scanner<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use rstest::rstest;
-
     use super::*;
-    use crate::chunk::{Chunk, OpCode};
-    use crate::token::{Token, TokenType};
-    use crate::value::Value;
+
+    use rstest::rstest;
 
     #[test]
     fn parse_empty_source_succeeds() {

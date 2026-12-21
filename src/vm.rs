@@ -1,8 +1,9 @@
 use crate::alloc::heap::Heap;
 use crate::alloc::stack::Stack;
-use crate::chunk::{Chunk, OpCode, decode_u24_le};
+use crate::chunk::{Chunk, decode_u24_le};
 use crate::compiler::compile;
 use crate::errors::{Error, LocationContext};
+use crate::opcode::OpCode;
 use crate::value::Value;
 
 pub struct VM<'chunk> {
@@ -178,12 +179,9 @@ impl<'chunk> VM<'chunk> {
 
 #[cfg(test)]
 mod tests {
-    use rstest::rstest;
+    use super::*;
 
-    use super::VM;
-    use crate::chunk::{Chunk, OpCode};
-    use crate::errors::Error;
-    use crate::value::Value;
+    use rstest::rstest;
 
     #[rstest]
     #[case(0, 42)]
