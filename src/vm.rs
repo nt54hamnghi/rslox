@@ -88,7 +88,7 @@ impl<'chunk> VM<'chunk> {
                 // the invalid expression before the VM started executing.
                 let b = self.stack.pop().unwrap();
                 let a = self.stack.pop().unwrap();
-                let (Value::Number(a), Value::Number(b)) = (a, b) else {
+                let (Value::number(a), Value::number(b)) = (a, b) else {
                     return Err(self.error("both operands must be numbers"));
                 };
                 self.stack.push((a $op b).into()).unwrap();
@@ -96,7 +96,7 @@ impl<'chunk> VM<'chunk> {
         }
 
         match opcode {
-            OpCode::OP_NIL => self.stack.push(Value::Nil)?,
+            OpCode::OP_NIL => self.stack.push(Value::nil)?,
             OpCode::OP_TRUE => self.stack.push(true.into())?,
             OpCode::OP_FALSE => self.stack.push(false.into())?,
             OpCode::OP_CONST => {
@@ -112,10 +112,10 @@ impl<'chunk> VM<'chunk> {
                 let a = self.stack.pop().unwrap();
 
                 let equal = match (a, b) {
-                    (Value::Nil, Value::Nil) => true,
-                    (Value::Boolean(a), Value::Boolean(b)) => a == b,
-                    (Value::Number(a), Value::Number(b)) => a == b,
-                    (Value::String(a), Value::String(b)) => a == b,
+                    (Value::nil, Value::nil) => true,
+                    (Value::boolean(a), Value::boolean(b)) => a == b,
+                    (Value::number(a), Value::number(b)) => a == b,
+                    (Value::string(a), Value::string(b)) => a == b,
                     _ => false,
                 };
 
@@ -134,8 +134,8 @@ impl<'chunk> VM<'chunk> {
                 let b = self.stack.pop().unwrap();
                 let a = self.stack.pop().unwrap();
                 let result = match (a, b) {
-                    (Value::Number(a), Value::Number(b)) => (a + b).into(),
-                    (Value::String(a), Value::String(b)) => {
+                    (Value::number(a), Value::number(b)) => (a + b).into(),
+                    (Value::string(a), Value::string(b)) => {
                         let a = a.as_str();
                         let b = b.as_str();
                         self.heap.alloc_str(format!("{a}{b}")).into()
@@ -152,7 +152,7 @@ impl<'chunk> VM<'chunk> {
                 self.stack.push(value.is_falsey().into()).unwrap();
             }
             OpCode::OP_NEG => {
-                let Value::Number(n) = self.stack.pop().unwrap() else {
+                let Value::number(n) = self.stack.pop().unwrap() else {
                     return Err(self.error("operand must be a number"));
                 };
                 self.stack.push((-n).into()).unwrap();
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nil(OpCode::OP_NIL, Value::Nil)]
+    #[case::nil(OpCode::OP_NIL, Value::nil)]
     #[case::true_literal(OpCode::OP_TRUE, true.into())]
     #[case::false_literal(OpCode::OP_FALSE, false.into())]
     fn op_literal_pushes_value(#[case] opcode: OpCode, #[case] expected: Value) {
@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case(Value::Nil)]
+    #[case(Value::nil)]
     #[case(true.into())]
     #[case(false.into())]
     #[case(42.5.into())]
@@ -267,7 +267,7 @@ mod tests {
     fn op_constant_24_pushes_constant() {
         let mut chunk = Chunk::new();
         for _ in 0..256 {
-            chunk.add_constant(Value::Nil);
+            chunk.add_constant(Value::nil);
         }
 
         chunk.write_constant(true.into(), 1);
@@ -296,15 +296,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nil(Value::Nil, Value::Nil, true)]
+    #[case::nil(Value::nil, Value::nil, true)]
     #[case::true_boolean(true.into(), true.into(), true)]
     #[case::false_boolean(false.into(), false.into(), true)]
     #[case::different_booleans(true.into(), false.into(), false)]
     #[case::equal_numbers(2.0.into(), 2.0.into(), true)]
     #[case::different_numbers(2.0.into(), 8.0.into(), false)]
     #[case::signed_zero(0.0.into(), (-0.0).into(), true)]
-    #[case::nil_and_false(Value::Nil, false.into(), false)]
-    #[case::nil_and_number(Value::Nil, 0.0.into(), false)]
+    #[case::nil_and_false(Value::nil, false.into(), false)]
+    #[case::nil_and_number(Value::nil, 0.0.into(), false)]
     #[case::boolean_and_number(true.into(), 1.0.into(), false)]
     fn op_equality_pushes_boolean(
         #[values(OpCode::OP_EQ, OpCode::OP_NE)] opcode: OpCode,
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nil(Value::Nil, true)]
+    #[case::nil(Value::nil, true)]
     #[case::false_boolean(false.into(), true)]
     #[case::true_boolean(true.into(), false)]
     #[case::zero(0.0.into(), false)]
@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case(Value::Nil)]
+    #[case(Value::nil)]
     #[case(true.into())]
     #[case(false.into())]
     fn op_negate_rejects_non_number(#[case] operand: Value) {
@@ -405,7 +405,7 @@ mod tests {
         // keep a value below the operand to ensure that
         // the stack is actually cleared after an error,
         // rather than merely emptied when the operand is popped.
-        vm.stack.push(Value::Nil).unwrap();
+        vm.stack.push(Value::nil).unwrap();
         vm.stack.push(operand).unwrap();
 
         let Error::Runtime(err) = vm.run().unwrap_err() else {
@@ -417,9 +417,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case(Value::Nil, 2.0.into())]
+    #[case(Value::nil, 2.0.into())]
     #[case(true.into(), 2.0.into())]
-    #[case(8.0.into(), Value::Nil)]
+    #[case(8.0.into(), Value::nil)]
     #[case(8.0.into(), false.into())]
     #[case(true.into(), false.into())]
     fn op_add_rejects_invalid_operands(#[case] left: Value, #[case] right: Value) {
@@ -428,7 +428,7 @@ mod tests {
 
         let mut vm = VM::new(&chunk);
         // Leave a value below the operands to check that the error clears the stack.
-        vm.stack.push(Value::Nil).unwrap();
+        vm.stack.push(Value::nil).unwrap();
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
 
@@ -440,9 +440,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case(Value::Nil, 2.0.into())]
+    #[case(Value::nil, 2.0.into())]
     #[case(true.into(), 2.0.into())]
-    #[case(8.0.into(), Value::Nil)]
+    #[case(8.0.into(), Value::nil)]
     #[case(8.0.into(), false.into())]
     #[case(true.into(), false.into())]
     fn op_numeric_binary_rejects_non_numbers(
@@ -464,7 +464,7 @@ mod tests {
 
         let mut vm = VM::new(&chunk);
         // Leave a value below the operands to check that the error clears the stack.
-        vm.stack.push(Value::Nil).unwrap();
+        vm.stack.push(Value::nil).unwrap();
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
 
@@ -504,7 +504,7 @@ mod tests {
         vm.stack.push(right).unwrap();
         vm.run().unwrap();
 
-        let [Value::String(string)] = vm.stack.as_slice() else {
+        let [Value::string(string)] = vm.stack.as_slice() else {
             panic!("expected one heap-allocated string on the stack");
         };
         assert_eq!(string.as_str(), "left-right");
