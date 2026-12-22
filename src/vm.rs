@@ -99,15 +99,15 @@ impl<'chunk> VM<'chunk> {
             OpCode::OP_NIL => self.stack.push(Value::Nil)?,
             OpCode::OP_TRUE => self.stack.push(true.into())?,
             OpCode::OP_FALSE => self.stack.push(false.into())?,
-            OpCode::OP_CONSTANT => {
+            OpCode::OP_CONST => {
                 let constant = self.read_constant();
                 self.stack.push(constant)?;
             }
-            OpCode::OP_CONSTANT_24 => {
+            OpCode::OP_CONST_24 => {
                 let constant = self.read_constant_24();
                 self.stack.push(constant)?;
             }
-            OpCode::OP_EQUAL => {
+            OpCode::OP_EQ | OpCode::OP_NE => {
                 let b = self.stack.pop().unwrap();
                 let a = self.stack.pop().unwrap();
 
@@ -115,17 +115,21 @@ impl<'chunk> VM<'chunk> {
                     (Value::Nil, Value::Nil) => true,
                     (Value::Boolean(a), Value::Boolean(b)) => a == b,
                     (Value::Number(a), Value::Number(b)) => a == b,
-                    (Value::String(a), Value::String(b)) => {
-                        let a = a.as_str();
-                        let b = b.as_str();
-                        a == b
-                    }
+                    (Value::String(a), Value::String(b)) => a == b,
                     _ => false,
                 };
-                self.stack.push(equal.into())?;
+
+                let result = if opcode == OpCode::OP_NE {
+                    !equal
+                } else {
+                    equal
+                };
+                self.stack.push(result.into())?;
             }
-            OpCode::OP_GREATER => binary_op!(>),
-            OpCode::OP_LESS => binary_op!(<),
+            OpCode::OP_GT => binary_op!(>),
+            OpCode::OP_LT => binary_op!(<),
+            OpCode::OP_GE => binary_op!(>=),
+            OpCode::OP_LE => binary_op!(<=),
             OpCode::OP_ADD => {
                 let b = self.stack.pop().unwrap();
                 let a = self.stack.pop().unwrap();
@@ -140,20 +144,20 @@ impl<'chunk> VM<'chunk> {
                 };
                 self.stack.push(result)?;
             }
-            OpCode::OP_SUBTRACT => binary_op!(-),
-            OpCode::OP_MULTIPLY => binary_op!(*),
-            OpCode::OP_DIVIDE => binary_op!(/),
+            OpCode::OP_SUB => binary_op!(-),
+            OpCode::OP_MUL => binary_op!(*),
+            OpCode::OP_DIV => binary_op!(/),
             OpCode::OP_NOT => {
                 let value = self.stack.pop().unwrap();
                 self.stack.push(value.is_falsey().into()).unwrap();
             }
-            OpCode::OP_NEGATE => {
+            OpCode::OP_NEG => {
                 let Value::Number(n) = self.stack.pop().unwrap() else {
                     return Err(self.error("operand must be a number"));
                 };
                 self.stack.push((-n).into()).unwrap();
             }
-            OpCode::OP_RETURN => {
+            OpCode::OP_RET => {
                 let value = self.stack.pop().unwrap();
                 println!("{}", value);
             }
@@ -276,9 +280,9 @@ mod tests {
 
     #[rstest]
     #[case::add(OpCode::OP_ADD, 10.0)]
-    #[case::subtract(OpCode::OP_SUBTRACT, 6.0)]
-    #[case::multiply(OpCode::OP_MULTIPLY, 16.0)]
-    #[case::divide(OpCode::OP_DIVIDE, 4.0)]
+    #[case::subtract(OpCode::OP_SUB, 6.0)]
+    #[case::multiply(OpCode::OP_MUL, 16.0)]
+    #[case::divide(OpCode::OP_DIV, 4.0)]
     fn op_binary_pushes_result(#[case] opcode: OpCode, #[case] expected: f64) {
         let mut chunk = Chunk::new();
         chunk.write_opcode(opcode, 1);
@@ -302,25 +306,43 @@ mod tests {
     #[case::nil_and_false(Value::Nil, false.into(), false)]
     #[case::nil_and_number(Value::Nil, 0.0.into(), false)]
     #[case::boolean_and_number(true.into(), 1.0.into(), false)]
-    fn op_equal_pushes_boolean(#[case] left: Value, #[case] right: Value, #[case] expected: bool) {
+    fn op_equality_pushes_boolean(
+        #[values(OpCode::OP_EQ, OpCode::OP_NE)] opcode: OpCode,
+        #[case] left: Value,
+        #[case] right: Value,
+        #[case] equal: bool,
+    ) {
         let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_EQUAL, 1);
+        chunk.write_opcode(opcode, 1);
 
         let mut vm = VM::new(&chunk);
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
         vm.run().unwrap();
 
+        let expected = if opcode == OpCode::OP_EQ {
+            equal
+        } else {
+            !equal
+        };
         assert_eq!(vm.stack.as_slice(), &[expected.into()]);
     }
 
     #[rstest]
-    #[case::greater_true(OpCode::OP_GREATER, 8.0, 2.0, true)]
-    #[case::greater_false(OpCode::OP_GREATER, 2.0, 8.0, false)]
-    #[case::greater_equal(OpCode::OP_GREATER, 2.0, 2.0, false)]
-    #[case::less_true(OpCode::OP_LESS, 2.0, 8.0, true)]
-    #[case::less_false(OpCode::OP_LESS, 8.0, 2.0, false)]
-    #[case::less_equal(OpCode::OP_LESS, 2.0, 2.0, false)]
+    #[case::greater_true(OpCode::OP_GT, 8.0, 2.0, true)]
+    #[case::greater_false(OpCode::OP_GT, 2.0, 8.0, false)]
+    #[case::greater_equal(OpCode::OP_GT, 2.0, 2.0, false)]
+    #[case::less_true(OpCode::OP_LT, 2.0, 8.0, true)]
+    #[case::less_false(OpCode::OP_LT, 8.0, 2.0, false)]
+    #[case::less_equal(OpCode::OP_LT, 2.0, 2.0, false)]
+    #[case::ge_greater(OpCode::OP_GE, 8.0, 2.0, true)]
+    #[case::ge_equal(OpCode::OP_GE, 2.0, 2.0, true)]
+    #[case::ge_less(OpCode::OP_GE, 2.0, 8.0, false)]
+    #[case::ge_nan(OpCode::OP_GE, f64::NAN, 2.0, false)]
+    #[case::le_greater(OpCode::OP_LE, 8.0, 2.0, false)]
+    #[case::le_equal(OpCode::OP_LE, 2.0, 2.0, true)]
+    #[case::le_less(OpCode::OP_LE, 2.0, 8.0, true)]
+    #[case::le_nan(OpCode::OP_LE, 2.0, f64::NAN, false)]
     fn op_comparison_pushes_boolean(
         #[case] opcode: OpCode,
         #[case] left: f64,
@@ -362,7 +384,7 @@ mod tests {
     #[case(0.0, -0.0)]
     fn op_negate_pushes_result(#[case] operand: f64, #[case] expected: f64) {
         let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_NEGATE, 1);
+        chunk.write_opcode(OpCode::OP_NEG, 1);
 
         let mut vm = VM::new(&chunk);
         vm.stack.push(operand.into()).unwrap();
@@ -377,7 +399,7 @@ mod tests {
     #[case(false.into())]
     fn op_negate_rejects_non_number(#[case] operand: Value) {
         let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_NEGATE, 1);
+        chunk.write_opcode(OpCode::OP_NEG, 1);
 
         let mut vm = VM::new(&chunk);
         // keep a value below the operand to ensure that
@@ -425,11 +447,13 @@ mod tests {
     #[case(true.into(), false.into())]
     fn op_numeric_binary_rejects_non_numbers(
         #[values(
-            OpCode::OP_GREATER,
-            OpCode::OP_LESS,
-            OpCode::OP_SUBTRACT,
-            OpCode::OP_MULTIPLY,
-            OpCode::OP_DIVIDE
+            OpCode::OP_GT,
+            OpCode::OP_LT,
+            OpCode::OP_GE,
+            OpCode::OP_LE,
+            OpCode::OP_SUB,
+            OpCode::OP_MUL,
+            OpCode::OP_DIV
         )]
         opcode: OpCode,
         #[case] left: Value,
@@ -456,7 +480,7 @@ mod tests {
     #[case::diff("lox", "rust", false)]
     fn op_equal_compares_strings(#[case] left: &str, #[case] right: &str, #[case] expected: bool) {
         let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_EQUAL, 1);
+        chunk.write_opcode(OpCode::OP_EQ, 1);
 
         let mut vm = VM::new(&chunk);
         let left = vm.heap.alloc_str(left).into();

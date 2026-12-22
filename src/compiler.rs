@@ -28,7 +28,7 @@ impl<'src, 'chunk> Parser<'src, 'chunk> {
             line: 1,
         };
         parser.expr(0)?;
-        parser.emit_opcode(OpCode::OP_RETURN);
+        parser.emit_opcode(OpCode::OP_RET);
         Ok(())
     }
 
@@ -49,7 +49,7 @@ impl<'src, 'chunk> Parser<'src, 'chunk> {
                 if let Some(rule) = token.prefix_rule() {
                     let rbp = rule.prec as u8;
                     self.expr(rbp)?;
-                    self.emit_opcode(rule.opcode.0);
+                    self.emit_opcode(rule.opcode);
                 }
             }
         };
@@ -76,13 +76,7 @@ impl<'src, 'chunk> Parser<'src, 'chunk> {
                 let _ = self.next().unwrap();
                 self.expr(rbp)?;
 
-                match opcode {
-                    (first, None) => self.emit_opcode(first),
-                    (first, Some(second)) => {
-                        self.emit_opcode(first);
-                        self.emit_opcode(second);
-                    }
-                };
+                self.emit_opcode(opcode);
 
                 continue;
             }
@@ -202,11 +196,11 @@ impl<'src> Token<'src> {
     fn prefix_rule(&self) -> Option<Rule> {
         match self.kind() {
             TokenKind::MINUS => Some(Rule {
-                opcode: (OpCode::OP_NEGATE, None),
+                opcode: OpCode::OP_NEG,
                 prec: Precedence::UNARY,
             }),
             TokenKind::BANG => Some(Rule {
-                opcode: (OpCode::OP_NOT, None),
+                opcode: OpCode::OP_NOT,
                 prec: Precedence::UNARY,
             }),
             _ => None,
@@ -216,43 +210,43 @@ impl<'src> Token<'src> {
     fn infix_rule(&self) -> Option<Rule> {
         match self.kind() {
             TokenKind::EQUAL_EQUAL => Some(Rule {
-                opcode: (OpCode::OP_EQUAL, None),
+                opcode: OpCode::OP_EQ,
                 prec: Precedence::EQUALITY,
             }),
             TokenKind::BANG_EQUAL => Some(Rule {
-                opcode: (OpCode::OP_EQUAL, Some(OpCode::OP_NOT)),
+                opcode: OpCode::OP_NE,
                 prec: Precedence::EQUALITY,
             }),
             TokenKind::GREATER => Some(Rule {
-                opcode: (OpCode::OP_GREATER, None),
+                opcode: OpCode::OP_GT,
                 prec: Precedence::COMPARISON,
             }),
             TokenKind::GREATER_EQUAL => Some(Rule {
-                opcode: (OpCode::OP_LESS, Some(OpCode::OP_NOT)),
+                opcode: OpCode::OP_GE,
                 prec: Precedence::COMPARISON,
             }),
             TokenKind::LESS => Some(Rule {
-                opcode: (OpCode::OP_LESS, None),
+                opcode: OpCode::OP_LT,
                 prec: Precedence::COMPARISON,
             }),
             TokenKind::LESS_EQUAL => Some(Rule {
-                opcode: (OpCode::OP_GREATER, Some(OpCode::OP_NOT)),
+                opcode: OpCode::OP_LE,
                 prec: Precedence::COMPARISON,
             }),
             TokenKind::PLUS => Some(Rule {
-                opcode: (OpCode::OP_ADD, None),
+                opcode: OpCode::OP_ADD,
                 prec: Precedence::TERM,
             }),
             TokenKind::MINUS => Some(Rule {
-                opcode: (OpCode::OP_SUBTRACT, None),
+                opcode: OpCode::OP_SUB,
                 prec: Precedence::TERM,
             }),
             TokenKind::SLASH => Some(Rule {
-                opcode: (OpCode::OP_DIVIDE, None),
+                opcode: OpCode::OP_DIV,
                 prec: Precedence::FACTOR,
             }),
             TokenKind::STAR => Some(Rule {
-                opcode: (OpCode::OP_MULTIPLY, None),
+                opcode: OpCode::OP_MUL,
                 prec: Precedence::FACTOR,
             }),
             _ => None,
@@ -262,7 +256,7 @@ impl<'src> Token<'src> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rule {
-    opcode: (OpCode, Option<OpCode>),
+    opcode: OpCode,
     prec: Precedence,
 }
 
@@ -307,7 +301,7 @@ mod tests {
         let result = Parser::parse("", &mut chunk);
 
         assert!(result.is_ok());
-        assert_eq!(chunk.code(), &[OpCode::OP_RETURN as u8]);
+        assert_eq!(chunk.code(), &[OpCode::OP_RET as u8]);
         assert!(chunk.values().is_empty());
     }
 
@@ -319,7 +313,7 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(
             chunk.code(),
-            &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_RETURN as u8]
+            &[OpCode::OP_CONST as u8, 0, OpCode::OP_RET as u8]
         );
         assert_eq!(chunk.values(), &[Value::from(42.0)]);
     }
@@ -333,10 +327,10 @@ mod tests {
         assert_eq!(
             chunk.code(),
             &[
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 0,
-                OpCode::OP_NEGATE as u8,
-                OpCode::OP_RETURN as u8,
+                OpCode::OP_NEG as u8,
+                OpCode::OP_RET as u8,
             ]
         );
         assert_eq!(chunk.values(), &[Value::from(42.0)]);
@@ -348,14 +342,14 @@ mod tests {
     #[case::false_boolean("!false", &[OpCode::OP_FALSE, OpCode::OP_NOT])]
     #[case::grouped("!(true)", &[OpCode::OP_TRUE, OpCode::OP_NOT])]
     #[case::nested("!!true", &[OpCode::OP_TRUE, OpCode::OP_NOT, OpCode::OP_NOT])]
-    #[case::mixed("!true == false", &[OpCode::OP_TRUE, OpCode::OP_NOT, OpCode::OP_FALSE, OpCode::OP_EQUAL])]
-    #[case::grouped_mixed("!(true == false)", &[OpCode::OP_TRUE, OpCode::OP_FALSE, OpCode::OP_EQUAL, OpCode::OP_NOT])]
+    #[case::mixed("!true == false", &[OpCode::OP_TRUE, OpCode::OP_NOT, OpCode::OP_FALSE, OpCode::OP_EQ])]
+    #[case::grouped_mixed("!(true == false)", &[OpCode::OP_TRUE, OpCode::OP_FALSE, OpCode::OP_EQ, OpCode::OP_NOT])]
     fn parse_logical_not_emits_opcodes(#[case] source: &str, #[case] opcodes: &[OpCode]) {
         let mut chunk = Chunk::new();
         Parser::parse(source, &mut chunk).unwrap();
 
         let mut expected: Vec<u8> = opcodes.iter().map(|opcode| *opcode as u8).collect();
-        expected.push(OpCode::OP_RETURN as u8);
+        expected.push(OpCode::OP_RET as u8);
 
         assert_eq!(chunk.code(), expected);
         assert!(chunk.values().is_empty());
@@ -363,9 +357,9 @@ mod tests {
 
     #[rstest]
     #[case::before_add("-8 + 2", OpCode::OP_ADD)]
-    #[case::before_sub("-8 - 2", OpCode::OP_SUBTRACT)]
-    #[case::before_mul("-8 * 2", OpCode::OP_MULTIPLY)]
-    #[case::before_div("-8 / 2", OpCode::OP_DIVIDE)]
+    #[case::before_sub("-8 - 2", OpCode::OP_SUB)]
+    #[case::before_mul("-8 * 2", OpCode::OP_MUL)]
+    #[case::before_div("-8 / 2", OpCode::OP_DIV)]
     fn parse_unary_operator_precedence(#[case] source: &str, #[case] binary_op: OpCode) {
         let mut chunk = Chunk::new();
         let result = Parser::parse(source, &mut chunk);
@@ -374,13 +368,13 @@ mod tests {
         assert_eq!(
             chunk.code(),
             &[
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 0,
-                OpCode::OP_NEGATE as u8,
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_NEG as u8,
+                OpCode::OP_CONST as u8,
                 1,
                 binary_op as u8,
-                OpCode::OP_RETURN as u8,
+                OpCode::OP_RET as u8,
             ]
         );
         assert_eq!(chunk.values(), &[8.0, 2.0].map(Value::from));
@@ -388,15 +382,15 @@ mod tests {
 
     #[rstest]
     #[case::add("8 + 2", &[OpCode::OP_ADD])]
-    #[case::sub("8 - 2", &[OpCode::OP_SUBTRACT])]
-    #[case::mul("8 * 2", &[OpCode::OP_MULTIPLY])]
-    #[case::div("8 / 2", &[OpCode::OP_DIVIDE])]
-    #[case::equal("8 == 2", &[OpCode::OP_EQUAL])]
-    #[case::not_equal("8 != 2", &[OpCode::OP_EQUAL, OpCode::OP_NOT])]
-    #[case::greater("8 > 2", &[OpCode::OP_GREATER])]
-    #[case::greater_equal("8 >= 2", &[OpCode::OP_LESS, OpCode::OP_NOT])]
-    #[case::less("8 < 2", &[OpCode::OP_LESS])]
-    #[case::less_equal("8 <= 2", &[OpCode::OP_GREATER, OpCode::OP_NOT])]
+    #[case::sub("8 - 2", &[OpCode::OP_SUB])]
+    #[case::mul("8 * 2", &[OpCode::OP_MUL])]
+    #[case::div("8 / 2", &[OpCode::OP_DIV])]
+    #[case::equal("8 == 2", &[OpCode::OP_EQ])]
+    #[case::not_equal("8 != 2", &[OpCode::OP_NE])]
+    #[case::greater("8 > 2", &[OpCode::OP_GT])]
+    #[case::greater_equal("8 >= 2", &[OpCode::OP_GE])]
+    #[case::less("8 < 2", &[OpCode::OP_LT])]
+    #[case::less_equal("8 <= 2", &[OpCode::OP_LE])]
     fn parse_binary_operation_emits_constants_and_operator(
         #[case] source: &str,
         #[case] opcodes: &[OpCode],
@@ -405,22 +399,22 @@ mod tests {
         let result = Parser::parse(source, &mut chunk);
 
         assert!(result.is_ok());
-        let mut expected = vec![OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1];
+        let mut expected = vec![OpCode::OP_CONST as u8, 0, OpCode::OP_CONST as u8, 1];
         expected.extend(opcodes.iter().map(|opcode| *opcode as u8));
-        expected.push(OpCode::OP_RETURN as u8);
+        expected.push(OpCode::OP_RET as u8);
         assert_eq!(chunk.code(), expected);
         assert_eq!(chunk.values(), &[8.0, 2.0].map(Value::from));
     }
 
     #[rstest]
-    #[case::mul_before_add("1 + 2 * 3", OpCode::OP_MULTIPLY, OpCode::OP_ADD)]
-    #[case::div_before_add("1 + 2 / 3", OpCode::OP_DIVIDE, OpCode::OP_ADD)]
-    #[case::mul_before_sub("1 - 2 * 3", OpCode::OP_MULTIPLY, OpCode::OP_SUBTRACT)]
-    #[case::div_before_sub("1 - 2 / 3", OpCode::OP_DIVIDE, OpCode::OP_SUBTRACT)]
-    #[case::add_before_less("1 < 2 + 3", OpCode::OP_ADD, OpCode::OP_LESS)]
-    #[case::sub_before_greater("1 > 2 - 3", OpCode::OP_SUBTRACT, OpCode::OP_GREATER)]
-    #[case::less_before_equal("1 == 2 < 3", OpCode::OP_LESS, OpCode::OP_EQUAL)]
-    #[case::greater_before_equal("1 == 2 > 3", OpCode::OP_GREATER, OpCode::OP_EQUAL)]
+    #[case::mul_before_add("1 + 2 * 3", OpCode::OP_MUL, OpCode::OP_ADD)]
+    #[case::div_before_add("1 + 2 / 3", OpCode::OP_DIV, OpCode::OP_ADD)]
+    #[case::mul_before_sub("1 - 2 * 3", OpCode::OP_MUL, OpCode::OP_SUB)]
+    #[case::div_before_sub("1 - 2 / 3", OpCode::OP_DIV, OpCode::OP_SUB)]
+    #[case::add_before_less("1 < 2 + 3", OpCode::OP_ADD, OpCode::OP_LT)]
+    #[case::sub_before_greater("1 > 2 - 3", OpCode::OP_SUB, OpCode::OP_GT)]
+    #[case::less_before_equal("1 == 2 < 3", OpCode::OP_LT, OpCode::OP_EQ)]
+    #[case::greater_before_equal("1 == 2 > 3", OpCode::OP_GT, OpCode::OP_EQ)]
     fn parse_operator_precedence(
         #[case] source: &str,
         #[case] higher_prec: OpCode,
@@ -433,15 +427,15 @@ mod tests {
         assert_eq!(
             chunk.code(),
             &[
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 0,
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 1,
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 2,
                 higher_prec as u8,
                 lower_prec as u8,
-                OpCode::OP_RETURN as u8,
+                OpCode::OP_RET as u8,
             ]
         );
         assert_eq!(chunk.values(), &[1.0, 2.0, 3.0].map(Value::from));
@@ -449,19 +443,19 @@ mod tests {
 
     #[rstest]
     #[case::add("8 + 4 + 2", OpCode::OP_ADD, OpCode::OP_ADD)]
-    #[case::sub("8 - 4 - 2", OpCode::OP_SUBTRACT, OpCode::OP_SUBTRACT)]
-    #[case::mul("8 * 4 * 2", OpCode::OP_MULTIPLY, OpCode::OP_MULTIPLY)]
-    #[case::div("8 / 4 / 2", OpCode::OP_DIVIDE, OpCode::OP_DIVIDE)]
-    #[case::add_then_sub("8 + 4 - 2", OpCode::OP_ADD, OpCode::OP_SUBTRACT)]
-    #[case::sub_then_add("8 - 4 + 2", OpCode::OP_SUBTRACT, OpCode::OP_ADD)]
-    #[case::mul_then_div("8 * 4 / 2", OpCode::OP_MULTIPLY, OpCode::OP_DIVIDE)]
-    #[case::div_then_mul("8 / 4 * 2", OpCode::OP_DIVIDE, OpCode::OP_MULTIPLY)]
-    #[case::equal("8 == 4 == 2", OpCode::OP_EQUAL, OpCode::OP_EQUAL)]
-    #[case::less("8 < 4 < 2", OpCode::OP_LESS, OpCode::OP_LESS)]
-    #[case::greater("8 > 4 > 2", OpCode::OP_GREATER, OpCode::OP_GREATER)]
-    #[case::less_then_greater("8 < 4 > 2", OpCode::OP_LESS, OpCode::OP_GREATER)]
-    #[case::comparison_before_equal("8 < 4 == 2", OpCode::OP_LESS, OpCode::OP_EQUAL)]
-    #[case::add_before_comparison("8 + 4 < 2", OpCode::OP_ADD, OpCode::OP_LESS)]
+    #[case::sub("8 - 4 - 2", OpCode::OP_SUB, OpCode::OP_SUB)]
+    #[case::mul("8 * 4 * 2", OpCode::OP_MUL, OpCode::OP_MUL)]
+    #[case::div("8 / 4 / 2", OpCode::OP_DIV, OpCode::OP_DIV)]
+    #[case::add_then_sub("8 + 4 - 2", OpCode::OP_ADD, OpCode::OP_SUB)]
+    #[case::sub_then_add("8 - 4 + 2", OpCode::OP_SUB, OpCode::OP_ADD)]
+    #[case::mul_then_div("8 * 4 / 2", OpCode::OP_MUL, OpCode::OP_DIV)]
+    #[case::div_then_mul("8 / 4 * 2", OpCode::OP_DIV, OpCode::OP_MUL)]
+    #[case::equal("8 == 4 == 2", OpCode::OP_EQ, OpCode::OP_EQ)]
+    #[case::less("8 < 4 < 2", OpCode::OP_LT, OpCode::OP_LT)]
+    #[case::greater("8 > 4 > 2", OpCode::OP_GT, OpCode::OP_GT)]
+    #[case::less_then_greater("8 < 4 > 2", OpCode::OP_LT, OpCode::OP_GT)]
+    #[case::comparison_before_equal("8 < 4 == 2", OpCode::OP_LT, OpCode::OP_EQ)]
+    #[case::add_before_comparison("8 + 4 < 2", OpCode::OP_ADD, OpCode::OP_LT)]
     fn parse_operator_associativity(
         #[case] source: &str,
         #[case] first_op: OpCode,
@@ -474,41 +468,41 @@ mod tests {
         assert_eq!(
             chunk.code(),
             &[
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 0,
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 1,
                 first_op as u8,
-                OpCode::OP_CONSTANT as u8,
+                OpCode::OP_CONST as u8,
                 2,
                 second_op as u8,
-                OpCode::OP_RETURN as u8,
+                OpCode::OP_RET as u8,
             ]
         );
         assert_eq!(chunk.values(), &[8.0, 4.0, 2.0].map(Value::from));
     }
 
     #[rstest]
-    #[case::single_number("(8)", &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_RETURN as u8], &[8.0])]
-    #[case::nested_group("((8))", &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_RETURN as u8], &[8.0])]
+    #[case::single_number("(8)", &[OpCode::OP_CONST as u8, 0, OpCode::OP_RET as u8], &[8.0])]
+    #[case::nested_group("((8))", &[OpCode::OP_CONST as u8, 0, OpCode::OP_RET as u8], &[8.0])]
     #[case::precedence(
                     "(8 + 4) * 2",
-                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                      OpCode::OP_ADD as u8, OpCode::OP_CONSTANT as u8, 2, OpCode::OP_MULTIPLY as u8,
-                      OpCode::OP_RETURN as u8],
+                    &[OpCode::OP_CONST as u8, 0, OpCode::OP_CONST as u8, 1,
+                      OpCode::OP_ADD as u8, OpCode::OP_CONST as u8, 2, OpCode::OP_MUL as u8,
+                      OpCode::OP_RET as u8],
                     &[8.0, 4.0, 2.0],
                 )]
     #[case::associativity(
                     "8 - (4 - 2)",
-                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                      OpCode::OP_CONSTANT as u8, 2, OpCode::OP_SUBTRACT as u8, OpCode::OP_SUBTRACT as u8,
-                      OpCode::OP_RETURN as u8],
+                    &[OpCode::OP_CONST as u8, 0, OpCode::OP_CONST as u8, 1,
+                      OpCode::OP_CONST as u8, 2, OpCode::OP_SUB as u8, OpCode::OP_SUB as u8,
+                      OpCode::OP_RET as u8],
                     &[8.0, 4.0, 2.0],
                 )]
     #[case::unary(
                     "-(8 + 4)",
-                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                      OpCode::OP_ADD as u8, OpCode::OP_NEGATE as u8, OpCode::OP_RETURN as u8],
+                    &[OpCode::OP_CONST as u8, 0, OpCode::OP_CONST as u8, 1,
+                      OpCode::OP_ADD as u8, OpCode::OP_NEG as u8, OpCode::OP_RET as u8],
                     &[8.0, 4.0],
                 )]
     fn parse_grouped_expression(
@@ -527,7 +521,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::minus("-", TokenKind::MINUS, OpCode::OP_NEGATE, Precedence::UNARY)]
+    #[case::minus("-", TokenKind::MINUS, OpCode::OP_NEG, Precedence::UNARY)]
     #[case::bang("!", TokenKind::BANG, OpCode::OP_NOT, Precedence::UNARY)]
     fn token_prefix_rule_returns_opcode_and_precedence(
         #[case] lexeme: &str,
@@ -540,27 +534,27 @@ mod tests {
         assert_eq!(
             token.prefix_rule(),
             Some(Rule {
-                opcode: (opcode, None),
+                opcode,
                 prec: precedence,
             })
         );
     }
 
     #[rstest]
-    #[case::equal("==", TokenKind::EQUAL_EQUAL, (OpCode::OP_EQUAL, None), Precedence::EQUALITY)]
-    #[case::not_equal("!=", TokenKind::BANG_EQUAL, (OpCode::OP_EQUAL, Some(OpCode::OP_NOT)), Precedence::EQUALITY)]
-    #[case::greater(">", TokenKind::GREATER, (OpCode::OP_GREATER, None), Precedence::COMPARISON)]
-    #[case::greater_equal(">=", TokenKind::GREATER_EQUAL, (OpCode::OP_LESS, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
-    #[case::less("<", TokenKind::LESS, (OpCode::OP_LESS, None), Precedence::COMPARISON)]
-    #[case::less_equal("<=", TokenKind::LESS_EQUAL, (OpCode::OP_GREATER, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
-    #[case::plus("+", TokenKind::PLUS, (OpCode::OP_ADD, None), Precedence::TERM)]
-    #[case::minus("-", TokenKind::MINUS, (OpCode::OP_SUBTRACT, None), Precedence::TERM)]
-    #[case::slash("/", TokenKind::SLASH, (OpCode::OP_DIVIDE, None), Precedence::FACTOR)]
-    #[case::star("*", TokenKind::STAR, (OpCode::OP_MULTIPLY, None), Precedence::FACTOR)]
+    #[case::equal("==", TokenKind::EQUAL_EQUAL, OpCode::OP_EQ, Precedence::EQUALITY)]
+    #[case::not_equal("!=", TokenKind::BANG_EQUAL, OpCode::OP_NE, Precedence::EQUALITY)]
+    #[case::greater(">", TokenKind::GREATER, OpCode::OP_GT, Precedence::COMPARISON)]
+    #[case::greater_equal(">=", TokenKind::GREATER_EQUAL, OpCode::OP_GE, Precedence::COMPARISON)]
+    #[case::less("<", TokenKind::LESS, OpCode::OP_LT, Precedence::COMPARISON)]
+    #[case::less_equal("<=", TokenKind::LESS_EQUAL, OpCode::OP_LE, Precedence::COMPARISON)]
+    #[case::plus("+", TokenKind::PLUS, OpCode::OP_ADD, Precedence::TERM)]
+    #[case::minus("-", TokenKind::MINUS, OpCode::OP_SUB, Precedence::TERM)]
+    #[case::slash("/", TokenKind::SLASH, OpCode::OP_DIV, Precedence::FACTOR)]
+    #[case::star("*", TokenKind::STAR, OpCode::OP_MUL, Precedence::FACTOR)]
     fn token_infix_rule_returns_opcode_and_precedence(
         #[case] lexeme: &str,
         #[case] kind: TokenKind,
-        #[case] opcode: (OpCode, Option<OpCode>),
+        #[case] opcode: OpCode,
         #[case] precedence: Precedence,
     ) {
         let token = Token::new(lexeme, kind, 1);

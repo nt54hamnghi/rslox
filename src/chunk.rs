@@ -69,8 +69,8 @@ impl Chunk {
     /// Adds a value to the constant table and writes an instruction to load it.
     ///
     /// If the value's index fits in 8 bits, it is encoded as a one-byte operand
-    /// using `OP_CONSTANT`. If it fits in 24 bits, it is encoded as a three-byte
-    /// little-endian operand using `OP_CONSTANT_24`.
+    /// using `OP_CONST`. If it fits in 24 bits, it is encoded as a three-byte
+    /// little-endian operand using `OP_CONST_24`.
     ///
     /// Records `line` for the opcode and all operand bytes.
     ///
@@ -82,13 +82,13 @@ impl Chunk {
         let idx = self.add_constant(value);
 
         if let Ok(b) = u8::try_from(idx) {
-            self.write_opcode(OpCode::OP_CONSTANT, line);
+            self.write_opcode(OpCode::OP_CONST, line);
             self.write_byte(b, line);
             return;
         }
 
         assert!(idx < 2usize.pow(24));
-        self.write_opcode(OpCode::OP_CONSTANT_24, line);
+        self.write_opcode(OpCode::OP_CONST_24, line);
         let bytes = idx.to_le_bytes();
         for b in &bytes[0..3] {
             self.write_byte(*b, line);
@@ -149,12 +149,12 @@ impl Chunk {
         }
 
         match opcode {
-            OpCode::OP_CONSTANT => {
+            OpCode::OP_CONST => {
                 let index = self.code[offset + 1] as usize;
                 let value = self.constants[index];
                 println!("{opcode:<18} {index:>4} {value:?}");
             }
-            OpCode::OP_CONSTANT_24 => {
+            OpCode::OP_CONST_24 => {
                 let bytes = &self.code[offset + 1..=offset + 3];
                 let index = decode_u24_le(bytes);
                 let value = self.constants[index];
@@ -163,16 +163,19 @@ impl Chunk {
             OpCode::OP_NIL
             | OpCode::OP_TRUE
             | OpCode::OP_FALSE
-            | OpCode::OP_EQUAL
-            | OpCode::OP_GREATER
-            | OpCode::OP_LESS
+            | OpCode::OP_EQ
+            | OpCode::OP_GT
+            | OpCode::OP_LT
+            | OpCode::OP_NE
+            | OpCode::OP_GE
+            | OpCode::OP_LE
             | OpCode::OP_ADD
-            | OpCode::OP_SUBTRACT
-            | OpCode::OP_MULTIPLY
-            | OpCode::OP_DIVIDE
+            | OpCode::OP_SUB
+            | OpCode::OP_MUL
+            | OpCode::OP_DIV
             | OpCode::OP_NOT
-            | OpCode::OP_NEGATE
-            | OpCode::OP_RETURN => {
+            | OpCode::OP_NEG
+            | OpCode::OP_RET => {
                 println!("{opcode}");
             }
         }
@@ -206,27 +209,30 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
         };
 
         match opcode {
-            OpCode::OP_CONSTANT => {
+            OpCode::OP_CONST => {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
-            OpCode::OP_CONSTANT_24 => {
+            OpCode::OP_CONST_24 => {
                 self.offset = offset + 4;
                 Some((offset, opcode))
             }
             OpCode::OP_NIL
             | OpCode::OP_TRUE
             | OpCode::OP_FALSE
-            | OpCode::OP_EQUAL
-            | OpCode::OP_GREATER
-            | OpCode::OP_LESS
+            | OpCode::OP_EQ
+            | OpCode::OP_GT
+            | OpCode::OP_LT
+            | OpCode::OP_NE
+            | OpCode::OP_GE
+            | OpCode::OP_LE
             | OpCode::OP_ADD
-            | OpCode::OP_SUBTRACT
-            | OpCode::OP_MULTIPLY
-            | OpCode::OP_DIVIDE
+            | OpCode::OP_SUB
+            | OpCode::OP_MUL
+            | OpCode::OP_DIV
             | OpCode::OP_NOT
-            | OpCode::OP_NEGATE
-            | OpCode::OP_RETURN => {
+            | OpCode::OP_NEG
+            | OpCode::OP_RET => {
                 self.offset = offset + 1;
                 Some((offset, opcode))
             }
@@ -332,8 +338,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case(OpCode::OP_CONSTANT, 1)]
-    #[case(OpCode::OP_RETURN, 42)]
+    #[case(OpCode::OP_CONST, 1)]
+    #[case(OpCode::OP_RET, 42)]
     fn write_opcode_appends_an_opcode_and_its_line(#[case] opcode: OpCode, #[case] line: usize) {
         let mut chunk = Chunk::new();
 
@@ -357,16 +363,16 @@ mod tests {
         let mut chunk = Chunk::new();
         chunk.write_constant(8.5.into(), 0);
 
-        assert_eq!(chunk.code, [OpCode::OP_CONSTANT as u8, 0]);
+        assert_eq!(chunk.code, [OpCode::OP_CONST as u8, 0]);
         assert_eq!(chunk.constants, [Value::from(8.5)]);
         assert_eq!(chunk.lines, [LineStart { offset: 0, line: 0 }]);
     }
 
     #[rstest]
-    #[case(255, OpCode::OP_CONSTANT, vec![0xff])]
-    #[case(256, OpCode::OP_CONSTANT_24, vec![0x00, 0x01, 0x00])]
-    #[case(0x01_02_03, OpCode::OP_CONSTANT_24, vec![0x03, 0x02, 0x01])]
-    #[case(0xff_ff_ff, OpCode::OP_CONSTANT_24, vec![0xff, 0xff, 0xff])]
+    #[case(255, OpCode::OP_CONST, vec![0xff])]
+    #[case(256, OpCode::OP_CONST_24, vec![0x00, 0x01, 0x00])]
+    #[case(0x01_02_03, OpCode::OP_CONST_24, vec![0x03, 0x02, 0x01])]
+    #[case(0xff_ff_ff, OpCode::OP_CONST_24, vec![0xff, 0xff, 0xff])]
     fn write_constant_encodes_the_index(
         #[case] index: usize,
         #[case] opcode: OpCode,
@@ -417,7 +423,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         let (offset, opcode) = items[0];
         assert_eq!(offset, 0);
-        assert_eq!(opcode, OpCode::OP_CONSTANT);
+        assert_eq!(opcode, OpCode::OP_CONST);
     }
 
     #[test]
@@ -430,28 +436,31 @@ mod tests {
         assert_eq!(items.len(), 1);
         let (offset, opcode) = items[0];
         assert_eq!(offset, 0);
-        assert_eq!(opcode, OpCode::OP_CONSTANT_24);
+        assert_eq!(opcode, OpCode::OP_CONST_24);
     }
 
     #[test]
     fn iterator_decodes_return_instruction() {
         let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_RETURN, 0);
+        chunk.write_opcode(OpCode::OP_RET, 0);
         let items: Vec<(usize, OpCode)> = chunk.iter().collect();
 
         assert_eq!(items.len(), 1);
         let (offset, opcode) = items[0];
         assert_eq!(offset, 0);
-        assert_eq!(opcode, OpCode::OP_RETURN);
+        assert_eq!(opcode, OpCode::OP_RET);
     }
 
     #[rstest::rstest]
     #[case(OpCode::OP_NIL)]
     #[case(OpCode::OP_TRUE)]
     #[case(OpCode::OP_FALSE)]
-    #[case(OpCode::OP_EQUAL)]
-    #[case(OpCode::OP_GREATER)]
-    #[case(OpCode::OP_LESS)]
+    #[case(OpCode::OP_EQ)]
+    #[case(OpCode::OP_GT)]
+    #[case(OpCode::OP_LT)]
+    #[case(OpCode::OP_NE)]
+    #[case(OpCode::OP_GE)]
+    #[case(OpCode::OP_LE)]
     #[case(OpCode::OP_NOT)]
     fn iterator_decodes_simple_opcode(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
@@ -466,13 +475,13 @@ mod tests {
     fn iterator_skips_unknown_opcodes() {
         let mut chunk = Chunk::new();
         chunk.write_byte(u8::MAX, 10);
-        chunk.write_opcode(OpCode::OP_RETURN, 11);
+        chunk.write_opcode(OpCode::OP_RET, 11);
 
         let items: Vec<(usize, OpCode)> = chunk.iter().collect();
 
         assert_eq!(items.len(), 1);
         let (offset, opcode) = items[0];
         assert_eq!(offset, 1);
-        assert_eq!(opcode, OpCode::OP_RETURN);
+        assert_eq!(opcode, OpCode::OP_RET);
     }
 }
