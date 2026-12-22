@@ -4,7 +4,8 @@ use crate::alloc;
 use crate::chunk::Chunk;
 use crate::errors::located;
 use crate::opcode::OpCode;
-use crate::token::{Token, TokenType};
+use crate::scanner::Scanner;
+use crate::token::{Token, TokenKind};
 use crate::value::Value;
 
 pub fn compile(source: &str, chunk: &mut Chunk) -> color_eyre::Result<()> {
@@ -12,68 +13,53 @@ pub fn compile(source: &str, chunk: &mut Chunk) -> color_eyre::Result<()> {
 }
 
 #[derive(Debug)]
-struct Parser<'source, 'chunk> {
-    source: &'source str,
-    scanner: Peekable<Scanner<'source>>,
+struct Parser<'src, 'chunk> {
+    scanner: Peekable<Scanner<'src>>,
     chunk: &'chunk mut Chunk,
-    current: Token,
+    line: usize,
 }
 
-impl<'source, 'chunk> Parser<'source, 'chunk> {
-    fn parse(source: &'source str, chunk: &'chunk mut Chunk) -> color_eyre::Result<()> {
-        let mut scanner = Scanner::new(source).peekable();
-        let Some(current) = scanner.next() else {
-            panic!("scanner terminated without producing an EOF token")
-        };
+impl<'src, 'chunk> Parser<'src, 'chunk> {
+    fn parse(source: &'src str, chunk: &'chunk mut Chunk) -> color_eyre::Result<()> {
+        let scanner = Scanner::new(source).peekable();
         let mut parser = Self {
-            source,
             scanner,
             chunk,
-            current,
+            line: 1,
         };
         parser.expr(0)?;
         parser.emit_opcode(OpCode::OP_RETURN);
         Ok(())
     }
 
-    /// Advances to the next token, then parses an expression with minimum binding power `min_bp`.
-    /// Returns an error if the scanner is exhausted or parsing fails.
-    fn advance_expr(&mut self, min_bp: u8) -> color_eyre::Result<()> {
-        self.current = self
-            .scanner
-            .next()
-            .expect("unexpected end of token streams");
-
-        self.expr(min_bp)
-    }
-
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<()> {
-        let token = self.current;
+        let Some(token) = self.next().transpose()? else {
+            return Ok(());
+        };
 
         // parsing lhs
-        match token.typ() {
-            TokenType::EOF => return Ok(()),
-            TokenType::NUMBER => self.number(),
-            TokenType::STRING => self.string(),
-            TokenType::NIL => self.emit_opcode(OpCode::OP_NIL),
-            TokenType::TRUE => self.emit_opcode(OpCode::OP_TRUE),
-            TokenType::FALSE => self.emit_opcode(OpCode::OP_FALSE),
-            TokenType::LEFT_PAREN => self.grouping()?,
+        match token.kind() {
+            TokenKind::NUMBER => self.number(token),
+            TokenKind::STRING => self.string(token),
+            TokenKind::NIL => self.emit_opcode(OpCode::OP_NIL),
+            TokenKind::TRUE => self.emit_opcode(OpCode::OP_TRUE),
+            TokenKind::FALSE => self.emit_opcode(OpCode::OP_FALSE),
+            TokenKind::LEFT_PAREN => self.grouping()?,
             _ => {
                 if let Some(rule) = token.prefix_rule() {
                     let rbp = rule.prec as u8;
-                    self.advance_expr(rbp)?;
+                    self.expr(rbp)?;
                     self.emit_opcode(rule.opcode.0);
                 }
             }
         };
 
         loop {
-            let Some(token) = self.scanner.peek() else {
+            let Some(token) = self.peek() else {
                 break;
             };
 
-            if let Some(Rule { opcode, prec }) = token.infix_rule() {
+            if let Some(Rule { opcode, prec }) = token?.infix_rule() {
                 let (lbp, rbp) = match prec {
                     Precedence::EQUALITY
                     | Precedence::COMPARISON
@@ -87,8 +73,8 @@ impl<'source, 'chunk> Parser<'source, 'chunk> {
                 }
 
                 // consumed the operator token
-                self.scanner.next().unwrap();
-                self.advance_expr(rbp)?;
+                let _ = self.next().unwrap();
+                self.expr(rbp)?;
 
                 match opcode {
                     (first, None) => self.emit_opcode(first),
@@ -108,40 +94,31 @@ impl<'source, 'chunk> Parser<'source, 'chunk> {
     }
 
     fn grouping(&mut self) -> color_eyre::Result<()> {
-        self.advance_expr(0)?;
-        self.consume(TokenType::RIGHT_PAREN, "expect ')' after expression")?;
+        self.expr(0)?;
+        self.consume(TokenKind::RIGHT_PAREN)?;
         Ok(())
     }
 
-    fn number(&mut self) {
-        let token = self.current;
-        debug_assert_eq!(token.typ(), TokenType::NUMBER);
+    fn number(&mut self, token: Token) {
+        debug_assert_eq!(token.kind(), TokenKind::NUMBER);
 
-        let lexeme = token.lexeme(self.source);
+        let lexeme = token.lexeme();
         // the scanner produces NUMBER tokens only for valid numeric literals
         let number = lexeme.parse::<f64>().unwrap();
         self.emit_constant(number.into());
     }
 
-    fn string(&mut self) {
-        debug_assert_eq!(self.current.typ(), TokenType::STRING);
+    fn string(&mut self, token: Token) {
+        debug_assert_eq!(token.kind(), TokenKind::STRING);
 
-        let lexeme = self.current.lexeme(self.source);
+        let lexeme = token.lexeme();
         let string = alloc::heap::alloc_str(&lexeme[1..lexeme.len() - 1]);
         self.emit_constant(string.into());
     }
 
-    fn consume(&mut self, typ: TokenType, msg: &str) -> color_eyre::Result<()> {
-        if self.scanner.next_if(|t| t.typ() == typ).is_none() {
-            return Err(self.error_at(self.current, msg));
-        };
-        Ok(())
-    }
-
     fn emit_byte(&mut self, byte: u8) {
-        let line = self.current.line();
-        debug_assert_ne!(line, 0);
-        self.chunk.write_byte(byte, line);
+        debug_assert_ne!(self.line, 0);
+        self.chunk.write_byte(byte, self.line);
     }
 
     fn emit_opcode(&mut self, opcode: OpCode) {
@@ -149,30 +126,86 @@ impl<'source, 'chunk> Parser<'source, 'chunk> {
     }
 
     fn emit_constant(&mut self, value: Value) {
-        let line = self.current.line();
-        debug_assert_ne!(line, 0);
-        self.chunk.write_constant(value, line);
+        debug_assert_ne!(self.line, 0);
+        self.chunk.write_constant(value, self.line);
     }
 
-    fn error_at(&self, token: Token, msg: &str) -> color_eyre::Report {
-        let line = token.line();
-        let site = match token.typ() {
-            TokenType::EOF => "end",
-            _ => token.lexeme(self.source),
-        };
+    /// Advances the scanner and returns the next token, updating the
+    /// current line on success.
+    fn next(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
+        let result = self.scanner.next()?;
+        if let Ok(token) = &result {
+            self.line = token.line()
+        }
+        Some(result)
+    }
 
-        located!(msg, line).at(site).into()
+    /// Returns the next token without advancing the scanner, consuming
+    /// any scanner error to propagate it.
+    fn peek(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
+        let result = match self.scanner.peek()? {
+            Ok(token) => Ok(*token),
+            Err(_) => Err(self.scanner.next().unwrap().unwrap_err()),
+        };
+        Some(result)
+    }
+
+    /// Advances the scanner and returns the next token if it satisfies the
+    /// predicate, updating the current line on success.
+    ///
+    /// Scanner errors are consumed and propagated.
+    fn next_if(
+        &mut self,
+        pred: impl FnOnce(Token<'src>) -> bool,
+    ) -> Option<color_eyre::Result<Token<'src>>> {
+        match self.peek()? {
+            Ok(token) if pred(token) => self.next(),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    /// Advances the scanner and returns the next token if it matches the
+    /// given kind, updating the current line on success.
+    ///
+    /// Scanner errors are consumed and propagated.
+    fn next_match(&mut self, kind: TokenKind) -> Option<color_eyre::Result<Token<'src>>> {
+        self.next_if(|token| token.kind() == kind)
+    }
+
+    /// Advances the scanner if the next token matches the expected kind,
+    /// updating the current line on success.
+    ///
+    /// Returns an error if the token does not match or the end of input
+    /// is reached. Scanner errors are consumed and propagated.
+    fn consume(&mut self, expected: TokenKind) -> color_eyre::Result<()> {
+        let token = self
+            .peek()
+            .transpose()?
+            .ok_or_else(|| located!("expected {expected}, found end of input", self.line))?;
+
+        let actual = token.kind();
+        if actual != expected {
+            return Err(
+                located!("expected {expected}, found {actual}", token.line())
+                    .at(token.lexeme())
+                    .into(),
+            );
+        }
+
+        self.next().unwrap()?;
+        Ok(())
     }
 }
 
-impl Token {
+impl<'src> Token<'src> {
     fn prefix_rule(&self) -> Option<Rule> {
-        match self.typ() {
-            TokenType::MINUS => Some(Rule {
+        match self.kind() {
+            TokenKind::MINUS => Some(Rule {
                 opcode: (OpCode::OP_NEGATE, None),
                 prec: Precedence::UNARY,
             }),
-            TokenType::BANG => Some(Rule {
+            TokenKind::BANG => Some(Rule {
                 opcode: (OpCode::OP_NOT, None),
                 prec: Precedence::UNARY,
             }),
@@ -181,44 +214,44 @@ impl Token {
     }
 
     fn infix_rule(&self) -> Option<Rule> {
-        match self.typ() {
-            TokenType::EQUAL_EQUAL => Some(Rule {
+        match self.kind() {
+            TokenKind::EQUAL_EQUAL => Some(Rule {
                 opcode: (OpCode::OP_EQUAL, None),
                 prec: Precedence::EQUALITY,
             }),
-            TokenType::BANG_EQUAL => Some(Rule {
+            TokenKind::BANG_EQUAL => Some(Rule {
                 opcode: (OpCode::OP_EQUAL, Some(OpCode::OP_NOT)),
                 prec: Precedence::EQUALITY,
             }),
-            TokenType::GREATER => Some(Rule {
+            TokenKind::GREATER => Some(Rule {
                 opcode: (OpCode::OP_GREATER, None),
                 prec: Precedence::COMPARISON,
             }),
-            TokenType::GREATER_EQUAL => Some(Rule {
+            TokenKind::GREATER_EQUAL => Some(Rule {
                 opcode: (OpCode::OP_LESS, Some(OpCode::OP_NOT)),
                 prec: Precedence::COMPARISON,
             }),
-            TokenType::LESS => Some(Rule {
+            TokenKind::LESS => Some(Rule {
                 opcode: (OpCode::OP_LESS, None),
                 prec: Precedence::COMPARISON,
             }),
-            TokenType::LESS_EQUAL => Some(Rule {
+            TokenKind::LESS_EQUAL => Some(Rule {
                 opcode: (OpCode::OP_GREATER, Some(OpCode::OP_NOT)),
                 prec: Precedence::COMPARISON,
             }),
-            TokenType::PLUS => Some(Rule {
+            TokenKind::PLUS => Some(Rule {
                 opcode: (OpCode::OP_ADD, None),
                 prec: Precedence::TERM,
             }),
-            TokenType::MINUS => Some(Rule {
+            TokenKind::MINUS => Some(Rule {
                 opcode: (OpCode::OP_SUBTRACT, None),
                 prec: Precedence::TERM,
             }),
-            TokenType::SLASH => Some(Rule {
+            TokenKind::SLASH => Some(Rule {
                 opcode: (OpCode::OP_DIVIDE, None),
                 prec: Precedence::FACTOR,
             }),
-            TokenType::STAR => Some(Rule {
+            TokenKind::STAR => Some(Rule {
                 opcode: (OpCode::OP_MULTIPLY, None),
                 prec: Precedence::FACTOR,
             }),
@@ -250,42 +283,23 @@ enum Precedence {
     PRIMARY = 21,
 }
 
-/// Temporary wrapper that prints and skips scanner errors so we can focus on
-/// parsing and compiling. Proper error handling will be implemented later.
-#[derive(Debug)]
-struct Scanner<'source> {
-    scanner: crate::scanner::Scanner<'source>,
-}
-
-impl<'source> Scanner<'source> {
-    fn new(source: &'source str) -> Self {
-        Self {
-            scanner: crate::scanner::Scanner::new(source),
-        }
-    }
-}
-
-impl Iterator for Scanner<'_> {
-    type Item = Token;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        for result in self.scanner.by_ref() {
-            match result {
-                Ok(token) => return Some(token),
-                Err(err) => eprintln!("{err}"),
-            }
-        }
-        None
-    }
-}
-
-impl std::iter::FusedIterator for Scanner<'_> {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::{StringError, assert_located};
 
     use rstest::rstest;
+
+    #[rstest]
+    #[case::missing_paren("(\n42", 2, "expected ), found end of input")]
+    #[case::wrong_token("(42;", 1, "expected ), found ;")]
+    #[case::scanner_error("\n@", 2, "unexpected character '@'")]
+    #[case::lookahead_error("42\n@", 2, "unexpected character '@'")]
+    fn parse_reports_located_errors(#[case] source: &str, #[case] line: usize, #[case] msg: &str) {
+        let mut chunk = Chunk::new();
+        let err = Parser::parse(source, &mut chunk).unwrap_err();
+        assert_located::<StringError>(err, line, msg);
+    }
 
     #[test]
     fn parse_empty_source_succeeds() {
@@ -478,25 +492,25 @@ mod tests {
     #[case::single_number("(8)", &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_RETURN as u8], &[8.0])]
     #[case::nested_group("((8))", &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_RETURN as u8], &[8.0])]
     #[case::precedence(
-                "(8 + 4) * 2",
-                &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                  OpCode::OP_ADD as u8, OpCode::OP_CONSTANT as u8, 2, OpCode::OP_MULTIPLY as u8,
-                  OpCode::OP_RETURN as u8],
-                &[8.0, 4.0, 2.0],
-            )]
+                    "(8 + 4) * 2",
+                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
+                      OpCode::OP_ADD as u8, OpCode::OP_CONSTANT as u8, 2, OpCode::OP_MULTIPLY as u8,
+                      OpCode::OP_RETURN as u8],
+                    &[8.0, 4.0, 2.0],
+                )]
     #[case::associativity(
-                "8 - (4 - 2)",
-                &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                  OpCode::OP_CONSTANT as u8, 2, OpCode::OP_SUBTRACT as u8, OpCode::OP_SUBTRACT as u8,
-                  OpCode::OP_RETURN as u8],
-                &[8.0, 4.0, 2.0],
-            )]
+                    "8 - (4 - 2)",
+                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
+                      OpCode::OP_CONSTANT as u8, 2, OpCode::OP_SUBTRACT as u8, OpCode::OP_SUBTRACT as u8,
+                      OpCode::OP_RETURN as u8],
+                    &[8.0, 4.0, 2.0],
+                )]
     #[case::unary(
-                "-(8 + 4)",
-                &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
-                  OpCode::OP_ADD as u8, OpCode::OP_NEGATE as u8, OpCode::OP_RETURN as u8],
-                &[8.0, 4.0],
-            )]
+                    "-(8 + 4)",
+                    &[OpCode::OP_CONSTANT as u8, 0, OpCode::OP_CONSTANT as u8, 1,
+                      OpCode::OP_ADD as u8, OpCode::OP_NEGATE as u8, OpCode::OP_RETURN as u8],
+                    &[8.0, 4.0],
+                )]
     fn parse_grouped_expression(
         #[case] source: &str,
         #[case] expected_code: &[u8],
@@ -513,14 +527,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::minus(TokenType::MINUS, OpCode::OP_NEGATE, Precedence::UNARY)]
-    #[case::bang(TokenType::BANG, OpCode::OP_NOT, Precedence::UNARY)]
+    #[case::minus("-", TokenKind::MINUS, OpCode::OP_NEGATE, Precedence::UNARY)]
+    #[case::bang("!", TokenKind::BANG, OpCode::OP_NOT, Precedence::UNARY)]
     fn token_prefix_rule_returns_opcode_and_precedence(
-        #[case] typ: TokenType,
+        #[case] lexeme: &str,
+        #[case] kind: TokenKind,
         #[case] opcode: OpCode,
         #[case] precedence: Precedence,
     ) {
-        let token = Token::new(0, 1, typ, 1);
+        let token = Token::new(lexeme, kind, 1);
 
         assert_eq!(
             token.prefix_rule(),
@@ -532,22 +547,23 @@ mod tests {
     }
 
     #[rstest]
-    #[case::equal(TokenType::EQUAL_EQUAL, (OpCode::OP_EQUAL, None), Precedence::EQUALITY)]
-    #[case::not_equal(TokenType::BANG_EQUAL, (OpCode::OP_EQUAL, Some(OpCode::OP_NOT)), Precedence::EQUALITY)]
-    #[case::greater(TokenType::GREATER, (OpCode::OP_GREATER, None), Precedence::COMPARISON)]
-    #[case::greater_equal(TokenType::GREATER_EQUAL, (OpCode::OP_LESS, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
-    #[case::less(TokenType::LESS, (OpCode::OP_LESS, None), Precedence::COMPARISON)]
-    #[case::less_equal(TokenType::LESS_EQUAL, (OpCode::OP_GREATER, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
-    #[case::plus(TokenType::PLUS, (OpCode::OP_ADD, None), Precedence::TERM)]
-    #[case::minus(TokenType::MINUS, (OpCode::OP_SUBTRACT, None), Precedence::TERM)]
-    #[case::slash(TokenType::SLASH, (OpCode::OP_DIVIDE, None), Precedence::FACTOR)]
-    #[case::star(TokenType::STAR, (OpCode::OP_MULTIPLY, None), Precedence::FACTOR)]
+    #[case::equal("==", TokenKind::EQUAL_EQUAL, (OpCode::OP_EQUAL, None), Precedence::EQUALITY)]
+    #[case::not_equal("!=", TokenKind::BANG_EQUAL, (OpCode::OP_EQUAL, Some(OpCode::OP_NOT)), Precedence::EQUALITY)]
+    #[case::greater(">", TokenKind::GREATER, (OpCode::OP_GREATER, None), Precedence::COMPARISON)]
+    #[case::greater_equal(">=", TokenKind::GREATER_EQUAL, (OpCode::OP_LESS, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
+    #[case::less("<", TokenKind::LESS, (OpCode::OP_LESS, None), Precedence::COMPARISON)]
+    #[case::less_equal("<=", TokenKind::LESS_EQUAL, (OpCode::OP_GREATER, Some(OpCode::OP_NOT)), Precedence::COMPARISON)]
+    #[case::plus("+", TokenKind::PLUS, (OpCode::OP_ADD, None), Precedence::TERM)]
+    #[case::minus("-", TokenKind::MINUS, (OpCode::OP_SUBTRACT, None), Precedence::TERM)]
+    #[case::slash("/", TokenKind::SLASH, (OpCode::OP_DIVIDE, None), Precedence::FACTOR)]
+    #[case::star("*", TokenKind::STAR, (OpCode::OP_MULTIPLY, None), Precedence::FACTOR)]
     fn token_infix_rule_returns_opcode_and_precedence(
-        #[case] typ: TokenType,
+        #[case] lexeme: &str,
+        #[case] kind: TokenKind,
         #[case] opcode: (OpCode, Option<OpCode>),
         #[case] precedence: Precedence,
     ) {
-        let token = Token::new(0, 1, typ, 1);
+        let token = Token::new(lexeme, kind, 1);
 
         assert_eq!(
             token.infix_rule(),
@@ -556,5 +572,164 @@ mod tests {
                 prec: precedence,
             })
         );
+    }
+
+    impl<'src, 'chunk> Parser<'src, 'chunk> {
+        fn new(source: &'src str, chunk: &'chunk mut Chunk) -> Self {
+            Self {
+                scanner: Scanner::new(source).peekable(),
+                chunk,
+                line: 1,
+            }
+        }
+    }
+
+    #[test]
+    fn next_consumes_token_and_updates_line() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+        let plus = Token::new("+", TokenKind::PLUS, 2);
+
+        assert_eq!(parser.next().unwrap().unwrap(), plus);
+        assert_eq!(parser.line, 2);
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn peek_leaves_token_and_line_unchanged() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+        let plus = Token::new("+", TokenKind::PLUS, 2);
+
+        assert_eq!(parser.peek().unwrap().unwrap(), plus);
+        assert_eq!(parser.line, 1);
+        assert_eq!(parser.next().unwrap().unwrap(), plus);
+    }
+
+    #[test]
+    fn next_if_consumes_matching_token_and_updates_line() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+
+        let token = parser.next_if(|t| t.lexeme() == "+").unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+        assert_eq!(parser.line, 2);
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn next_if_leaves_token_and_line_unchanged_on_mismatch() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+
+        assert!(parser.next_if(|t| t.lexeme() == "-").is_none());
+        assert_eq!(parser.line, 1);
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+    }
+
+    #[test]
+    fn next_if_returns_none_at_eof() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("", &mut chunk);
+
+        assert!(parser.next_if(|t| t.lexeme() == "+").is_none());
+    }
+
+    #[test]
+    fn next_if_consumes_and_propagates_scanner_error() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n@", &mut chunk);
+
+        let err = parser.next_if(|t| t.lexeme() == "+").unwrap().unwrap_err();
+        assert_located::<StringError>(err, 2, "unexpected character '@'");
+        assert_eq!(parser.line, 1);
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn next_match_consumes_matching_token_and_updates_line() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+
+        let token = parser.next_match(TokenKind::PLUS).unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+        assert_eq!(parser.line, 2);
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn next_match_leaves_token_and_line_unchanged_on_mismatch() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+
+        assert!(parser.next_match(TokenKind::MINUS).is_none());
+        assert_eq!(parser.line, 1);
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+    }
+
+    #[test]
+    fn next_match_returns_none_at_eof() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("", &mut chunk);
+
+        assert!(parser.next_match(TokenKind::PLUS).is_none());
+    }
+
+    #[test]
+    fn next_match_consumes_and_propagates_scanner_error() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n@", &mut chunk);
+
+        let err = parser.next_match(TokenKind::PLUS).unwrap().unwrap_err();
+        assert_located::<StringError>(err, 2, "unexpected character '@'");
+        assert_eq!(parser.line, 1);
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn consume_advances_one_token_and_updates_line_on_match() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+-", &mut chunk);
+
+        parser.consume(TokenKind::PLUS).unwrap();
+        assert_eq!(parser.line, 2);
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("-", TokenKind::MINUS, 2));
+    }
+
+    #[test]
+    fn consume_leaves_token_and_line_unchanged_on_mismatch() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+
+        let err = parser.consume(TokenKind::MINUS).unwrap_err();
+        assert_located::<StringError>(err, 2, "expected -, found +");
+        assert_eq!(parser.line, 1);
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+    }
+
+    #[test]
+    fn consume_reports_eof_on_current_line() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n+", &mut chunk);
+        parser.next().unwrap().unwrap();
+
+        let err = parser.consume(TokenKind::NUMBER).unwrap_err();
+        assert_located::<StringError>(err, 2, "expected number, found end of input");
+    }
+
+    #[test]
+    fn consume_consumes_and_propagates_scanner_error() {
+        let mut chunk = Chunk::new();
+        let mut parser = Parser::new("\n@+", &mut chunk);
+
+        let err = parser.consume(TokenKind::PLUS).unwrap_err();
+        assert_located::<StringError>(err, 2, "unexpected character '@'");
+        assert_eq!(parser.line, 1);
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
     }
 }

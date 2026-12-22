@@ -2,64 +2,58 @@ use std::iter::{FusedIterator, Peekable};
 use std::str::CharIndices;
 
 use crate::errors::located;
-use crate::token::{Token, TokenType};
+use crate::token::{Token, TokenKind};
 
 #[derive(Debug)]
-pub struct Scanner<'source> {
-    source: &'source str,
-    chars: Peekable<CharIndices<'source>>,
-    /// Starting offset into the source code of the current token
-    token_start: usize,
+pub struct Scanner<'src> {
+    source: &'src str,
+    chars: Peekable<CharIndices<'src>>,
+    /// The current byte offset in the source.
+    offset: usize,
+    /// The current line number, starting at 1.
     line: usize,
-    at_eof: bool,
 }
 
-impl Iterator for Scanner<'_> {
-    type Item = Result<Token, color_eyre::Report>;
+impl<'src> Iterator for Scanner<'src> {
+    type Item = color_eyre::Result<Token<'src>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.at_eof {
-            return None;
-        }
-        let Some((offset, c)) = self.chars.next() else {
-            self.at_eof = true;
-            return Some(Ok(Token::new_eof(self.line)));
-        };
-        self.token_start = offset;
+        let (offset, c) = self.chars.next()?;
+        self.offset = offset;
 
         let token = match c {
-            '(' => self.make_token_len(TokenType::LEFT_PAREN, 1),
-            ')' => self.make_token_len(TokenType::RIGHT_PAREN, 1),
-            '{' => self.make_token_len(TokenType::LEFT_BRACE, 1),
-            '}' => self.make_token_len(TokenType::RIGHT_BRACE, 1),
-            '.' => self.make_token_len(TokenType::DOT, 1),
-            ',' => self.make_token_len(TokenType::COMMA, 1),
-            ';' => self.make_token_len(TokenType::SEMICOLON, 1),
-            '+' => self.make_token_len(TokenType::PLUS, 1),
-            '-' => self.make_token_len(TokenType::MINUS, 1),
-            '*' => self.make_token_len(TokenType::STAR, 1),
+            '(' => self.make_token(TokenKind::LEFT_PAREN),
+            ')' => self.make_token(TokenKind::RIGHT_PAREN),
+            '{' => self.make_token(TokenKind::LEFT_BRACE),
+            '}' => self.make_token(TokenKind::RIGHT_BRACE),
+            '.' => self.make_token(TokenKind::DOT),
+            ',' => self.make_token(TokenKind::COMMA),
+            ';' => self.make_token(TokenKind::SEMICOLON),
+            '+' => self.make_token(TokenKind::PLUS),
+            '-' => self.make_token(TokenKind::MINUS),
+            '*' => self.make_token(TokenKind::STAR),
             '/' => match self.next_char_eq('/') {
                 Some(_) => {
                     self.skip_chars_while(|c| c != '\n');
                     return self.next();
                 }
-                None => self.make_token_len(TokenType::SLASH, 1),
+                None => self.make_token(TokenKind::SLASH),
             },
             '!' => match self.next_char_eq('=') {
-                Some(_) => self.make_token_len(TokenType::BANG_EQUAL, 2),
-                None => self.make_token_len(TokenType::BANG, 1),
+                Some(_) => self.make_token_len(TokenKind::BANG_EQUAL, 2),
+                None => self.make_token(TokenKind::BANG),
             },
             '=' => match self.next_char_eq('=') {
-                Some(_) => self.make_token_len(TokenType::EQUAL_EQUAL, 2),
-                None => self.make_token_len(TokenType::EQUAL, 1),
+                Some(_) => self.make_token_len(TokenKind::EQUAL_EQUAL, 2),
+                None => self.make_token(TokenKind::EQUAL),
             },
             '>' => match self.next_char_eq('=') {
-                Some(_) => self.make_token_len(TokenType::GREATER_EQUAL, 2),
-                None => self.make_token_len(TokenType::GREATER, 1),
+                Some(_) => self.make_token_len(TokenKind::GREATER_EQUAL, 2),
+                None => self.make_token(TokenKind::GREATER),
             },
             '<' => match self.next_char_eq('=') {
-                Some(_) => self.make_token_len(TokenType::LESS_EQUAL, 2),
-                None => self.make_token_len(TokenType::LESS, 1),
+                Some(_) => self.make_token_len(TokenKind::LESS_EQUAL, 2),
+                None => self.make_token(TokenKind::LESS),
             },
             ' ' | '\r' | '\t' => return self.next(),
             '\n' => {
@@ -68,32 +62,32 @@ impl Iterator for Scanner<'_> {
             }
             '"' => return Some(self.string()),
             '0'..='9' => self.number(),
-            '_' | 'a'..='z' | 'A'..='Z' => self.identifier(),
+            '_' | 'a'..='z' | 'A'..='Z' => self.ident(),
             _ => {
                 let err = located!("unexpected character '{c}'", self.line);
                 return Some(Err(err.into()));
             }
         };
+
         Some(Ok(token))
     }
 }
 
-impl<'source> FusedIterator for Scanner<'source> {}
+impl<'src> FusedIterator for Scanner<'src> {}
 
-impl<'source> Scanner<'source> {
-    pub fn new(source: &'source str) -> Scanner<'source> {
+impl<'src> Scanner<'src> {
+    pub fn new(source: &'src str) -> Scanner<'src> {
         Self {
             source,
             chars: source.char_indices().peekable(),
-            token_start: 0,
+            offset: 0,
             line: 1,
-            at_eof: false,
         }
     }
 
-    /// Consumes and returns the next character if it matches `predicate`.
-    fn next_char_if(&mut self, predicate: impl FnOnce(char) -> bool) -> Option<(usize, char)> {
-        self.chars.next_if(|(_, c)| predicate(*c))
+    /// Consumes and returns the next character if it matches `pred`.
+    fn next_char_if(&mut self, pred: impl FnOnce(char) -> bool) -> Option<(usize, char)> {
+        self.chars.next_if(|(_, c)| pred(*c))
     }
 
     /// Consumes and returns the next character if it equals `expected`.
@@ -101,11 +95,11 @@ impl<'source> Scanner<'source> {
         self.next_char_if(|c| c == expected)
     }
 
-    /// Consumes consecutive characters maching `predicate` and returns the last one consumed.
-    fn skip_chars_while(&mut self, predicate: impl Fn(char) -> bool) -> Option<(usize, char)> {
-        let mut last: Option<(usize, char)> = None;
+    /// Consumes consecutive characters maching `pred` and returns the last one consumed.
+    fn skip_chars_while(&mut self, pred: impl Fn(char) -> bool) -> Option<(usize, char)> {
+        let mut last = None;
         loop {
-            let Some(item) = self.next_char_if(&predicate) else {
+            let Some(item) = self.next_char_if(&pred) else {
                 break last;
             };
             last = Some(item);
@@ -118,32 +112,36 @@ impl<'source> Scanner<'source> {
         clone.next()?;
         clone.next()
     }
-
-    /// Creates a token spanning from the current token's starting offset to `end`.
-    fn make_token(&self, typ: TokenType, end: usize) -> Token {
-        Token::new(self.token_start, end, typ, self.line)
+    /// Creates a token of the given kind spanning one byte from the current offset.
+    fn make_token(&self, kind: TokenKind) -> Token<'src> {
+        self.make_token_len(kind, 1)
     }
 
-    /// Creates a token whose lexeme has the given byte length.
-    fn make_token_len(&self, typ: TokenType, lexeme_len: usize) -> Token {
-        self.make_token(typ, self.token_start + lexeme_len)
+    /// Creates a token of the given kind spanning `len` bytes from the current offset.
+    fn make_token_len(&self, kind: TokenKind, len: usize) -> Token<'src> {
+        self.make_token_to(kind, self.offset + len)
     }
 
-    fn string(&mut self) -> Result<Token, color_eyre::Report> {
+    /// Creates a token of the given kind from the current offset up to `offset`.
+    fn make_token_to(&self, kind: TokenKind, to: usize) -> Token<'src> {
+        let lexeme = &self.source[self.offset..to];
+        Token::new(lexeme, kind, self.line)
+    }
+
+    fn string(&mut self) -> color_eyre::Result<Token<'src>> {
         while let Some((_, c)) = self.next_char_if(|c| c != '"') {
             if c == '\n' {
                 self.line += 1;
             }
         }
-        let Some((offset, _)) = self.next_char_eq('"') else {
-            let err = located!("unterminated string", self.line);
-            return Err(err.into());
-        };
-        let token = self.make_token(TokenType::STRING, offset + 1);
+        let (offset, _) = self
+            .next_char_eq('"')
+            .ok_or(located!("unterminated string", self.line))?;
+        let token = self.make_token_to(TokenKind::STRING, offset + 1);
         Ok(token)
     }
 
-    fn number(&mut self) -> Token {
+    fn number(&mut self) -> Token<'src> {
         let mut last = self.skip_chars_while(|c| c.is_ascii_digit());
         if let Some((_, '.')) = self.chars.peek()
             && let Some((_, n)) = self.peek_next_char()
@@ -153,47 +151,42 @@ impl<'source> Scanner<'source> {
             self.chars.next();
             last = self.skip_chars_while(|c| c.is_ascii_digit());
         }
-        let offset = last.map(|i| i.0).unwrap_or(self.token_start);
-        self.make_token(TokenType::NUMBER, offset + 1)
+        let offset = last.map(|i| i.0).unwrap_or(self.offset);
+        self.make_token_to(TokenKind::NUMBER, offset + 1)
     }
 
-    fn identifier(&mut self) -> Token {
+    fn ident(&mut self) -> Token<'src> {
         let last = self.skip_chars_while(|c| c == '_' || c.is_ascii_alphanumeric());
-        let offset = last.map(|i| i.0).unwrap_or(self.token_start);
-        let typ = match &self.source[self.token_start..offset + 1] {
-            "and" => TokenType::AND,
-            "class" => TokenType::CLASS,
-            "else" => TokenType::ELSE,
-            "false" => TokenType::FALSE,
-            "for" => TokenType::FOR,
-            "fun" => TokenType::FUN,
-            "if" => TokenType::IF,
-            "nil" => TokenType::NIL,
-            "or" => TokenType::OR,
-            "print" => TokenType::PRINT,
-            "return" => TokenType::RETURN,
-            "super" => TokenType::SUPER,
-            "this" => TokenType::THIS,
-            "true" => TokenType::TRUE,
-            "var" => TokenType::VAR,
-            "while" => TokenType::WHILE,
-            _ => TokenType::IDENTIFIER,
+        let offset = last.map(|i| i.0).unwrap_or(self.offset);
+        let kind = match &self.source[self.offset..offset + 1] {
+            "and" => TokenKind::AND,
+            "class" => TokenKind::CLASS,
+            "else" => TokenKind::ELSE,
+            "false" => TokenKind::FALSE,
+            "for" => TokenKind::FOR,
+            "fun" => TokenKind::FUN,
+            "if" => TokenKind::IF,
+            "nil" => TokenKind::NIL,
+            "or" => TokenKind::OR,
+            "print" => TokenKind::PRINT,
+            "return" => TokenKind::RETURN,
+            "super" => TokenKind::SUPER,
+            "this" => TokenKind::THIS,
+            "true" => TokenKind::TRUE,
+            "var" => TokenKind::VAR,
+            "while" => TokenKind::WHILE,
+            _ => TokenKind::IDENTIFIER,
         };
-        self.make_token(typ, offset + 1)
+        self.make_token_to(kind, offset + 1)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use rstest::rstest;
+    use super::*;
 
-    use super::{Scanner, Token, TokenType};
     use crate::errors::{StringError, assert_located};
-
-    fn assert_eof_then_none(scanner: &mut Scanner<'_>) {
-        assert!(scanner.next().unwrap().unwrap().typ() == TokenType::EOF);
-        assert!(scanner.next().is_none());
-    }
+    use rstest::rstest;
 
     #[rstest]
     #[case::empty("")]
@@ -205,7 +198,7 @@ mod tests {
             assert!(scanner.next().is_some());
         }
 
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
         assert!(scanner.next().is_none());
     }
 
@@ -214,70 +207,63 @@ mod tests {
         let mut scanner = Scanner::new("@");
         let err = scanner.next().unwrap().unwrap_err();
         assert_located::<StringError>(err, 1, "unexpected character '@'");
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
     }
 
     #[rstest]
-    #[case::left_paren("(", TokenType::LEFT_PAREN)]
-    #[case::right_paren(")", TokenType::RIGHT_PAREN)]
-    #[case::left_brace("{", TokenType::LEFT_BRACE)]
-    #[case::right_brace("}", TokenType::RIGHT_BRACE)]
-    #[case::dot(".", TokenType::DOT)]
-    #[case::comma(",", TokenType::COMMA)]
-    #[case::semicolon(";", TokenType::SEMICOLON)]
-    #[case::plus("+", TokenType::PLUS)]
-    #[case::minus("-", TokenType::MINUS)]
-    #[case::star("*", TokenType::STAR)]
-    #[case::slash("/", TokenType::SLASH)]
-    fn scanner_next_returns_single_character_token(#[case] source: &str, #[case] typ: TokenType) {
+    #[case::left_paren("(", TokenKind::LEFT_PAREN)]
+    #[case::right_paren(")", TokenKind::RIGHT_PAREN)]
+    #[case::left_brace("{", TokenKind::LEFT_BRACE)]
+    #[case::right_brace("}", TokenKind::RIGHT_BRACE)]
+    #[case::dot(".", TokenKind::DOT)]
+    #[case::comma(",", TokenKind::COMMA)]
+    #[case::semicolon(";", TokenKind::SEMICOLON)]
+    #[case::plus("+", TokenKind::PLUS)]
+    #[case::minus("-", TokenKind::MINUS)]
+    #[case::star("*", TokenKind::STAR)]
+    #[case::slash("/", TokenKind::SLASH)]
+    fn scanner_next_returns_single_character_token(#[case] source: &str, #[case] kind: TokenKind) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(0, 1, typ, 1));
-        assert_eq!(token.lexeme(source), source);
+        assert_eq!(token, Token::new(source, kind, 1));
     }
 
     #[rstest]
-    #[case::bang("!", TokenType::BANG)]
-    #[case::bang_equal("!=", TokenType::BANG_EQUAL)]
-    #[case::equal("=", TokenType::EQUAL)]
-    #[case::equal_equal("==", TokenType::EQUAL_EQUAL)]
-    #[case::greater(">", TokenType::GREATER)]
-    #[case::greater_equal(">=", TokenType::GREATER_EQUAL)]
-    #[case::less("<", TokenType::LESS)]
-    #[case::less_equal("<=", TokenType::LESS_EQUAL)]
+    #[case::bang("!", TokenKind::BANG)]
+    #[case::bang_equal("!=", TokenKind::BANG_EQUAL)]
+    #[case::equal("=", TokenKind::EQUAL)]
+    #[case::equal_equal("==", TokenKind::EQUAL_EQUAL)]
+    #[case::greater(">", TokenKind::GREATER)]
+    #[case::greater_equal(">=", TokenKind::GREATER_EQUAL)]
+    #[case::less("<", TokenKind::LESS)]
+    #[case::less_equal("<=", TokenKind::LESS_EQUAL)]
     fn scanner_next_returns_one_or_two_character_token(
         #[case] source: &str,
-        #[case] typ: TokenType,
+        #[case] kind: TokenKind,
     ) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(0, source.len(), typ, 1));
-        assert_eq!(token.lexeme(source), source);
+        assert_eq!(token, Token::new(source, kind, 1));
     }
 
     #[rstest]
-    #[case::spaces("  +", 2, 1)]
-    #[case::tab("\t+", 1, 1)]
-    #[case::carriage_return("\r+", 1, 1)]
-    #[case::newline("\n+", 1, 2)]
-    #[case::multiple_newlines("\n\n+", 2, 3)]
-    #[case::mixed_white_space(" \t\r\n+", 4, 2)]
-    #[case::trailing_white_space("+ \t\n", 0, 1)]
-    fn scanner_next_skips_white_space(
-        #[case] source: &str,
-        #[case] start: usize,
-        #[case] line: usize,
-    ) {
+    #[case::spaces("  +", 1)]
+    #[case::tab("\t+", 1)]
+    #[case::carriage_return("\r+", 1)]
+    #[case::newline("\n+", 2)]
+    #[case::multiple_newlines("\n\n+", 3)]
+    #[case::mixed_white_space(" \t\r\n+", 2)]
+    #[case::trailing_white_space("+ \t\n", 1)]
+    fn scanner_next_skips_white_space(#[case] source: &str, #[case] line: usize) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(start, start + 1, TokenType::PLUS, line));
-        assert_eq!(token.lexeme(source), "+");
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, line));
     }
 
     #[test]
@@ -286,86 +272,76 @@ mod tests {
         let mut scanner = Scanner::new(source);
         let first = scanner.next().unwrap().unwrap();
         let second = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(first, Token::new(0, 1, TokenType::PLUS, 1));
-        assert_eq!(first.lexeme(source), "+");
-        assert_eq!(second, Token::new(3, 4, TokenType::MINUS, 2));
-        assert_eq!(second.lexeme(source), "-");
+        assert_eq!(first, Token::new("+", TokenKind::PLUS, 1));
+        assert_eq!(second, Token::new("-", TokenKind::MINUS, 2));
     }
 
     #[test]
-    fn scanner_next_returns_eof_for_only_white_space() {
+    fn scanner_next_returns_none_for_only_white_space() {
         let mut scanner = Scanner::new(" \t\r\n");
 
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
     }
 
     #[rstest]
-    #[case::empty_comment("//\n+", &[Token::new(3, 4, TokenType::PLUS, 2)])]
-    #[case::comment_text("//a\n+", &[Token::new(4, 5, TokenType::PLUS, 2)])]
-    #[case::operators_in_comment("//+!=\n-", &[Token::new(6, 7, TokenType::MINUS, 2)])]
-    #[case::consecutive_comments("//a\n//b\n+", &[Token::new(8, 9, TokenType::PLUS, 3)])]
-    #[case::comment_between_tokens("+//text\n-", &[Token::new(0, 1, TokenType::PLUS, 1), Token::new(8, 9, TokenType::MINUS, 2)])]
-    #[case::white_space_around_comment(" \t//text\n +", &[Token::new(10, 11, TokenType::PLUS, 2)])]
-    #[case::trailing_comment("+//text", &[Token::new(0, 1, TokenType::PLUS, 1)])]
-    fn scanner_next_skips_comments(#[case] source: &str, #[case] expected: &[Token]) {
+    #[case::empty_comment("//\n+", &[Token::new("+", TokenKind::PLUS, 2)])]
+    #[case::comment_text("//a\n+", &[Token::new("+", TokenKind::PLUS, 2)])]
+    #[case::operators_in_comment("//+!=\n-", &[Token::new("-", TokenKind::MINUS, 2)])]
+    #[case::consecutive_comments("//a\n//b\n+", &[Token::new("+", TokenKind::PLUS, 3)])]
+    #[case::comment_between_tokens("+//text\n-", &[Token::new("+", TokenKind::PLUS, 1), Token::new("-", TokenKind::MINUS, 2)])]
+    #[case::white_space_around_comment(" \t//text\n +", &[Token::new("+", TokenKind::PLUS, 2)])]
+    #[case::trailing_comment("+//text", &[Token::new("+", TokenKind::PLUS, 1)])]
+    fn scanner_next_skips_comments(#[case] source: &str, #[case] expected: &[Token<'_>]) {
         let mut scanner = Scanner::new(source);
 
         for &token in expected {
             assert!(matches!(scanner.next(), Some(Ok(actual)) if actual == token));
         }
 
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
     }
 
     #[rstest]
     #[case::empty_comment("//")]
     #[case::comment_text("//text")]
-    fn scanner_next_returns_eof_for_comment_at_eof(#[case] source: &str) {
+    fn scanner_next_returns_none_for_comment_at_eof(#[case] source: &str) {
         let mut scanner = Scanner::new(source);
 
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
     }
 
     #[rstest]
-    #[case::empty("\"\"", 0, "\"\"")]
-    #[case::text("\"hello\"", 0, "\"hello\"")]
-    #[case::white_space_inside("\"hello world\"", 0, "\"hello world\"")]
-    #[case::operators_inside("\"+ != // text\"", 0, "\"+ != // text\"")]
-    #[case::unicode("\"café 🦀\"", 0, "\"café 🦀\"")]
-    #[case::leading_white_space("  \"hello\"", 2, "\"hello\"")]
-    fn scanner_next_returns_string(
-        #[case] source: &str,
-        #[case] start: usize,
-        #[case] lexeme: &str,
-    ) {
+    #[case::empty("\"\"", "\"\"")]
+    #[case::text("\"hello\"", "\"hello\"")]
+    #[case::white_space_inside("\"hello world\"", "\"hello world\"")]
+    #[case::operators_inside("\"+ != // text\"", "\"+ != // text\"")]
+    #[case::unicode("\"café 🦀\"", "\"café 🦀\"")]
+    #[case::leading_white_space("  \"hello\"", "\"hello\"")]
+    fn scanner_next_returns_string(#[case] source: &str, #[case] lexeme: &str) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(start, source.len(), TokenType::STRING, 1));
-        assert_eq!(token.lexeme(source), lexeme);
+        assert_eq!(token, Token::new(lexeme, TokenKind::STRING, 1));
     }
 
     #[rstest]
-    #[case::one_newline("\"a\nb\"", 0, 5, 2, "\"a\nb\"")]
-    #[case::multiple_newlines("\"a\nb\nc\"", 0, 7, 3, "\"a\nb\nc\"")]
-    #[case::newline_before("\n\"a\nb\"", 1, 6, 3, "\"a\nb\"")]
-    #[case::newline_after("\"a\nb\"\n", 0, 5, 2, "\"a\nb\"")]
+    #[case::one_newline("\"a\nb\"", 2, "\"a\nb\"")]
+    #[case::multiple_newlines("\"a\nb\nc\"", 3, "\"a\nb\nc\"")]
+    #[case::newline_before("\n\"a\nb\"", 3, "\"a\nb\"")]
+    #[case::newline_after("\"a\nb\"\n", 2, "\"a\nb\"")]
     fn scanner_next_tracks_lines_in_string(
         #[case] source: &str,
-        #[case] start: usize,
-        #[case] end: usize,
         #[case] line: usize,
         #[case] lexeme: &str,
     ) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(start, end, TokenType::STRING, line));
-        assert_eq!(token.lexeme(source), lexeme);
+        assert_eq!(token, Token::new(lexeme, TokenKind::STRING, line));
     }
 
     #[rstest]
@@ -377,123 +353,107 @@ mod tests {
 
         let err = scanner.next().unwrap().unwrap_err();
         assert_located::<StringError>(err, line, "unterminated string");
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
     }
 
     #[rstest]
-    #[case::zero("0", 0, 1, "0")]
-    #[case::nine("9", 0, 1, "9")]
-    #[case::multiple_digits("1234567890", 0, 1, "1234567890")]
-    #[case::leading_zeros("007", 0, 1, "007")]
-    #[case::leading_space(" 42", 1, 1, "42")]
-    #[case::leading_space_with_single_digit(" 5", 1, 1, "5")]
-    #[case::leading_spaces("  42", 2, 1, "42")]
-    #[case::leading_newline("\n42", 1, 2, "42")]
-    #[case::trailing_space("42 ", 0, 1, "42")]
-    #[case::trailing_spaces("42  ", 0, 1, "42")]
-    #[case::trailing_newline("42\n", 0, 1, "42")]
+    #[case::zero("0", 1, "0")]
+    #[case::nine("9", 1, "9")]
+    #[case::multiple_digits("1234567890", 1, "1234567890")]
+    #[case::leading_zeros("007", 1, "007")]
+    #[case::leading_space(" 42", 1, "42")]
+    #[case::leading_space_with_single_digit(" 5", 1, "5")]
+    #[case::leading_spaces("  42", 1, "42")]
+    #[case::leading_newline("\n42", 2, "42")]
+    #[case::trailing_space("42 ", 1, "42")]
+    #[case::trailing_spaces("42  ", 1, "42")]
+    #[case::trailing_newline("42\n", 1, "42")]
     fn scanner_next_returns_number(
         #[case] source: &str,
-        #[case] start: usize,
         #[case] line: usize,
         #[case] lexeme: &str,
     ) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(
-            token,
-            Token::new(start, start + lexeme.len(), TokenType::NUMBER, line)
-        );
-        assert_eq!(token.lexeme(source), lexeme);
+        assert_eq!(token, Token::new(lexeme, TokenKind::NUMBER, line));
     }
 
     #[rstest]
-    #[case::zero("0.0", 0, 1, "0.0")]
-    #[case::leading_zeros("00123.45", 0, 1, "00123.45")]
-    #[case::leading_space(" 42.5", 1, 1, "42.5")]
-    #[case::leading_spaces("  42.5", 2, 1, "42.5")]
-    #[case::leading_newline("\n42.5", 1, 2, "42.5")]
-    #[case::trailing_zeros("12.3400", 0, 1, "12.3400")]
-    #[case::trailing_space("42.5 ", 0, 1, "42.5")]
-    #[case::trailing_spaces("42.5  ", 0, 1, "42.5")]
-    #[case::trailing_newline("42.5\n", 0, 1, "42.5")]
+    #[case::zero("0.0", 1, "0.0")]
+    #[case::leading_zeros("00123.45", 1, "00123.45")]
+    #[case::leading_space(" 42.5", 1, "42.5")]
+    #[case::leading_spaces("  42.5", 1, "42.5")]
+    #[case::leading_newline("\n42.5", 2, "42.5")]
+    #[case::trailing_zeros("12.3400", 1, "12.3400")]
+    #[case::trailing_space("42.5 ", 1, "42.5")]
+    #[case::trailing_spaces("42.5  ", 1, "42.5")]
+    #[case::trailing_newline("42.5\n", 1, "42.5")]
     fn scanner_next_returns_floating_point_number(
         #[case] source: &str,
-        #[case] start: usize,
         #[case] line: usize,
         #[case] lexeme: &str,
     ) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(
-            token,
-            Token::new(start, start + lexeme.len(), TokenType::NUMBER, line)
-        );
-        assert_eq!(token.lexeme(source), lexeme);
+        assert_eq!(token, Token::new(lexeme, TokenKind::NUMBER, line));
     }
 
     #[rstest]
-    #[case::and("and", TokenType::AND)]
-    #[case::class("class", TokenType::CLASS)]
-    #[case::else_keyword("else", TokenType::ELSE)]
-    #[case::false_keyword("false", TokenType::FALSE)]
-    #[case::for_keyword("for", TokenType::FOR)]
-    #[case::fun("fun", TokenType::FUN)]
-    #[case::if_keyword("if", TokenType::IF)]
-    #[case::nil("nil", TokenType::NIL)]
-    #[case::or("or", TokenType::OR)]
-    #[case::print("print", TokenType::PRINT)]
-    #[case::return_keyword("return", TokenType::RETURN)]
-    #[case::super_keyword("super", TokenType::SUPER)]
-    #[case::this("this", TokenType::THIS)]
-    #[case::true_keyword("true", TokenType::TRUE)]
-    #[case::var("var", TokenType::VAR)]
-    #[case::while_keyword("while", TokenType::WHILE)]
-    fn scanner_next_returns_keyword(#[case] source: &str, #[case] typ: TokenType) {
+    #[case::and("and", TokenKind::AND)]
+    #[case::class("class", TokenKind::CLASS)]
+    #[case::else_keyword("else", TokenKind::ELSE)]
+    #[case::false_keyword("false", TokenKind::FALSE)]
+    #[case::for_keyword("for", TokenKind::FOR)]
+    #[case::fun("fun", TokenKind::FUN)]
+    #[case::if_keyword("if", TokenKind::IF)]
+    #[case::nil("nil", TokenKind::NIL)]
+    #[case::or("or", TokenKind::OR)]
+    #[case::print("print", TokenKind::PRINT)]
+    #[case::return_keyword("return", TokenKind::RETURN)]
+    #[case::super_keyword("super", TokenKind::SUPER)]
+    #[case::this("this", TokenKind::THIS)]
+    #[case::true_keyword("true", TokenKind::TRUE)]
+    #[case::var("var", TokenKind::VAR)]
+    #[case::while_keyword("while", TokenKind::WHILE)]
+    fn scanner_next_returns_keyword(#[case] source: &str, #[case] kind: TokenKind) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(token, Token::new(0, source.len(), typ, 1));
-        assert_eq!(token.lexeme(source), source);
+        assert_eq!(token, Token::new(source, kind, 1));
     }
 
     #[rstest]
-    #[case::single_letter("a", 0, 1, "a")]
-    #[case::lowercase("hello", 0, 1, "hello")]
-    #[case::uppercase("HELLO", 0, 1, "HELLO")]
-    #[case::mixed_case("helloWorld", 0, 1, "helloWorld")]
-    #[case::with_digits("hello123", 0, 1, "hello123")]
-    #[case::underscore("_", 0, 1, "_")]
-    #[case::leading_underscore("_hello", 0, 1, "_hello")]
-    #[case::internal_underscore("hello_world", 0, 1, "hello_world")]
-    #[case::trailing_underscore("hello_", 0, 1, "hello_")]
-    #[case::keyword_prefix("className", 0, 1, "className")]
-    #[case::uppercase_keyword("CLASS", 0, 1, "CLASS")]
-    #[case::leading_space(" hello", 1, 1, "hello")]
-    #[case::leading_spaces("  hello", 2, 1, "hello")]
-    #[case::leading_newline("\nhello", 1, 2, "hello")]
-    #[case::trailing_space("hello ", 0, 1, "hello")]
-    #[case::trailing_spaces("hello  ", 0, 1, "hello")]
-    #[case::trailing_newline("hello\n", 0, 1, "hello")]
+    #[case::single_letter("a", 1, "a")]
+    #[case::lowercase("hello", 1, "hello")]
+    #[case::uppercase("HELLO", 1, "HELLO")]
+    #[case::mixed_case("helloWorld", 1, "helloWorld")]
+    #[case::with_digits("hello123", 1, "hello123")]
+    #[case::underscore("_", 1, "_")]
+    #[case::leading_underscore("_hello", 1, "_hello")]
+    #[case::internal_underscore("hello_world", 1, "hello_world")]
+    #[case::trailing_underscore("hello_", 1, "hello_")]
+    #[case::keyword_prefix("className", 1, "className")]
+    #[case::uppercase_keyword("CLASS", 1, "CLASS")]
+    #[case::leading_space(" hello", 1, "hello")]
+    #[case::leading_spaces("  hello", 1, "hello")]
+    #[case::leading_newline("\nhello", 2, "hello")]
+    #[case::trailing_space("hello ", 1, "hello")]
+    #[case::trailing_spaces("hello  ", 1, "hello")]
+    #[case::trailing_newline("hello\n", 1, "hello")]
     fn scanner_next_returns_identifier(
         #[case] source: &str,
-        #[case] start: usize,
         #[case] line: usize,
         #[case] lexeme: &str,
     ) {
         let mut scanner = Scanner::new(source);
         let token = scanner.next().unwrap().unwrap();
-        assert_eof_then_none(&mut scanner);
+        assert!(scanner.next().is_none());
 
-        assert_eq!(
-            token,
-            Token::new(start, start + lexeme.len(), TokenType::IDENTIFIER, line)
-        );
-        assert_eq!(token.lexeme(source), lexeme);
+        assert_eq!(token, Token::new(lexeme, TokenKind::IDENTIFIER, line));
     }
 }

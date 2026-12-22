@@ -1,55 +1,37 @@
+use std::fmt::Display;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Token {
-    /// Starting byte offset of the lexeme in the source code, inclusive
-    start: usize,
-    /// Ending byte offset of the lexeme in the source code, exclusive
-    end: usize,
-    typ: TokenType,
+pub struct Token<'src> {
+    lexeme: &'src str,
+    kind: TokenKind,
     line: usize,
 }
 
-impl Token {
-    /// Creates a token spanning the given byte range.
-    pub fn new(start: usize, end: usize, typ: TokenType, line: usize) -> Self {
-        debug_assert!(start < end);
-        Self {
-            start,
-            end,
-            typ,
-            line,
-        }
+impl<'src> Token<'src> {
+    /// Creates a token from its source lexeme, kind, and line number.
+    pub fn new(lexeme: &'src str, kind: TokenKind, line: usize) -> Self {
+        Self { lexeme, kind, line }
     }
 
-    /// Creates an end-of-file token at the given line.
-    pub fn new_eof(line: usize) -> Self {
-        Self {
-            start: 0,
-            end: 0,
-            typ: TokenType::EOF,
-            line,
-        }
+    /// Returns the kind of this token.
+    pub fn kind(&self) -> TokenKind {
+        self.kind
     }
 
-    /// Returns the token's type.
-    pub fn typ(&self) -> TokenType {
-        self.typ
-    }
-
-    /// Returns the line where the token occurs.
+    /// Returns the line number where this token appears.
     pub fn line(&self) -> usize {
         self.line
     }
 
-    /// Returns the token's lexeme within the source text.
-    pub fn lexeme<'s>(&self, source: &'s str) -> &'s str {
-        debug_assert!(!matches!(self.typ, TokenType::EOF));
-        &source[self.start..self.end]
+    /// Returns the source text for this token.
+    pub fn lexeme(&self) -> &'src str {
+        self.lexeme
     }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[allow(non_camel_case_types)]
-pub enum TokenType {
+pub enum TokenKind {
     // Single-character tokens.
     LEFT_PAREN,
     RIGHT_PAREN,
@@ -95,31 +77,72 @@ pub enum TokenType {
     TRUE,
     VAR,
     WHILE,
+}
 
-    // Signals
-    EOF,
+impl Display for TokenKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::LEFT_PAREN => "(",
+            Self::RIGHT_PAREN => ")",
+            Self::LEFT_BRACE => "{",
+            Self::RIGHT_BRACE => "}",
+            Self::COMMA => ",",
+            Self::DOT => ".",
+            Self::MINUS => "-",
+            Self::PLUS => "+",
+            Self::SEMICOLON => ";",
+            Self::SLASH => "/",
+            Self::STAR => "*",
+            Self::BANG => "!",
+            Self::BANG_EQUAL => "!=",
+            Self::EQUAL => "=",
+            Self::EQUAL_EQUAL => "==",
+            Self::GREATER => ">",
+            Self::GREATER_EQUAL => ">=",
+            Self::LESS => "<",
+            Self::LESS_EQUAL => "<=",
+            Self::IDENTIFIER => "identifier",
+            Self::STRING => "string",
+            Self::NUMBER => "number",
+            Self::AND => "and",
+            Self::CLASS => "class",
+            Self::ELSE => "else",
+            Self::FALSE => "false",
+            Self::FOR => "for",
+            Self::FUN => "fun",
+            Self::IF => "if",
+            Self::NIL => "nil",
+            Self::OR => "or",
+            Self::PRINT => "print",
+            Self::RETURN => "return",
+            Self::SUPER => "super",
+            Self::THIS => "this",
+            Self::TRUE => "true",
+            Self::VAR => "var",
+            Self::WHILE => "while",
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
-    use super::{Token, TokenType};
+    use super::{Token, TokenKind};
 
     #[rstest]
-    #[case::whole_source("hello", 0, 5, "hello")]
-    #[case::first_character("(hello)", 0, 1, "(")]
-    #[case::middle_of_source("var name = 42;", 4, 8, "name")]
-    #[case::end_of_source("var name", 4, 8, "name")]
-    #[case::multibyte_lexeme("\"café 🦀\";", 1, 11, "café 🦀")]
-    fn token_lexeme_returns_source_slice(
-        #[case] source: &str,
-        #[case] start: usize,
-        #[case] end: usize,
-        #[case] expected: &str,
+    #[case::ident("name", TokenKind::IDENTIFIER, 1)]
+    #[case::left_paren("(", TokenKind::LEFT_PAREN, 2)]
+    #[case::multibyte_lexeme("café 🦀", TokenKind::STRING, 3)]
+    fn token_preserves_lexeme_kind_and_line(
+        #[case] lexeme: &str,
+        #[case] kind: TokenKind,
+        #[case] line: usize,
     ) {
-        let token = Token::new(start, end, TokenType::STRING, 1);
+        let token = Token::new(lexeme, kind, line);
 
-        assert_eq!(token.lexeme(source), expected);
+        assert_eq!(token.lexeme(), lexeme);
+        assert_eq!(token.kind(), kind);
+        assert_eq!(token.line(), line);
     }
 }
