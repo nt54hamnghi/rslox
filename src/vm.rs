@@ -107,24 +107,15 @@ impl<'chunk> VM<'chunk> {
                 let constant = self.read_constant_24();
                 self.stack.push(constant)?;
             }
-            OpCode::OP_EQ | OpCode::OP_NE => {
+            OpCode::OP_EQ => {
                 let b = self.stack.pop().unwrap();
                 let a = self.stack.pop().unwrap();
-
-                let equal = match (a, b) {
-                    (Value::nil, Value::nil) => true,
-                    (Value::boolean(a), Value::boolean(b)) => a == b,
-                    (Value::number(a), Value::number(b)) => a == b,
-                    (Value::string(a), Value::string(b)) => a == b,
-                    _ => false,
-                };
-
-                let result = if opcode == OpCode::OP_NE {
-                    !equal
-                } else {
-                    equal
-                };
-                self.stack.push(result.into())?;
+                self.stack.push((a == b).into())?;
+            }
+            OpCode::OP_NE => {
+                let b = self.stack.pop().unwrap();
+                let a = self.stack.pop().unwrap();
+                self.stack.push((a != b).into())?;
             }
             OpCode::OP_GT => binary_op!(>),
             OpCode::OP_LT => binary_op!(<),
