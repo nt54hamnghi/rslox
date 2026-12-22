@@ -43,7 +43,7 @@ impl Value {
         matches!(self, Self::nil | Self::boolean(false))
     }
 
-    fn type_name(&self) -> TypeName {
+    pub(crate) fn type_name(&self) -> TypeName {
         match self {
             Self::nil => "nil",
             Self::boolean(_) => "boolean",

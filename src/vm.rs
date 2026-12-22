@@ -2,7 +2,7 @@ use crate::alloc::heap::Heap;
 use crate::alloc::stack::Stack;
 use crate::chunk::{Chunk, decode_u24_le};
 use crate::compiler::compile;
-use crate::errors::{Error, located};
+use crate::errors::{Error, LocationContext, located};
 use crate::opcode::OpCode;
 use crate::value::Value;
 
@@ -80,18 +80,27 @@ impl<'chunk> VM<'chunk> {
     }
 
     fn dispatch(&mut self, opcode: OpCode) -> color_eyre::Result<()> {
-        macro_rules! binary_op {
+        macro_rules! cmp_op {
             ($op:tt) => {{
-                // A binary operation expects its two operands on the stack.
-                // If the stack contains fewer than two values, something went
-                // wrong during compilation: the compiler should have rejected
-                // the invalid expression before the VM started executing.
-                let b = self.stack.pop().unwrap();
-                let a = self.stack.pop().unwrap();
-                let (Value::number(a), Value::number(b)) = (a, b) else {
-                    return Err(self.error("both operands must be numbers"));
-                };
-                self.stack.push((a $op b).into()).unwrap();
+                let (l, r) = self.pop_operands();
+
+                if l.partial_cmp(&r).is_none() {
+                    let err = crate::value::Error::InvalidCmp {
+                        lhs: l.type_name(),
+                        rhs: r.type_name(),
+                    };
+                    return Err(err.on(self.line()).into());
+                }
+
+                self.stack.push((l $op r).into())?;
+            }};
+        }
+
+        macro_rules! bin_op {
+            ($op:tt) => {{
+                let (l, r) = self.pop_operands();
+                let v = (l $op r).map_err(|err| err.on(self.line()))?;
+                self.stack.push(v)?;
             }};
         }
 
@@ -108,36 +117,40 @@ impl<'chunk> VM<'chunk> {
                 self.stack.push(constant)?;
             }
             OpCode::OP_EQ => {
-                let b = self.stack.pop().unwrap();
-                let a = self.stack.pop().unwrap();
-                self.stack.push((a == b).into())?;
+                let (l, r) = self.pop_operands();
+                let v = l == r;
+                self.stack.push(v.into())?;
             }
             OpCode::OP_NE => {
-                let b = self.stack.pop().unwrap();
-                let a = self.stack.pop().unwrap();
-                self.stack.push((a != b).into())?;
+                let (l, r) = self.pop_operands();
+                let v = l != r;
+                self.stack.push(v.into())?;
             }
-            OpCode::OP_GT => binary_op!(>),
-            OpCode::OP_LT => binary_op!(<),
-            OpCode::OP_GE => binary_op!(>=),
-            OpCode::OP_LE => binary_op!(<=),
+            OpCode::OP_GT => cmp_op!(>),
+            OpCode::OP_LT => cmp_op!(<),
+            OpCode::OP_GE => cmp_op!(>=),
+            OpCode::OP_LE => cmp_op!(<=),
             OpCode::OP_ADD => {
-                let b = self.stack.pop().unwrap();
-                let a = self.stack.pop().unwrap();
-                let result = match (a, b) {
-                    (Value::number(a), Value::number(b)) => (a + b).into(),
-                    (Value::string(a), Value::string(b)) => {
-                        let a = a.as_str();
-                        let b = b.as_str();
-                        self.heap.alloc_str(format!("{a}{b}")).into()
+                let v = match self.pop_operands() {
+                    (Value::number(l), Value::number(r)) => (l + r).into(),
+                    (Value::string(l), Value::string(r)) => {
+                        self.heap.alloc_str(format!("{l}{r}")).into()
                     }
-                    _ => return Err(self.error("both operands must be numbers or strings")),
+                    (l, r) => {
+                        let err = crate::value::Error::InvalidAdd {
+                            lhs: l.type_name(),
+                            rhs: r.type_name(),
+                        }
+                        .on(self.line())
+                        .into();
+                        return Err(err);
+                    }
                 };
-                self.stack.push(result)?;
+                self.stack.push(v)?;
             }
-            OpCode::OP_SUB => binary_op!(-),
-            OpCode::OP_MUL => binary_op!(*),
-            OpCode::OP_DIV => binary_op!(/),
+            OpCode::OP_SUB => bin_op!(-),
+            OpCode::OP_MUL => bin_op!(*),
+            OpCode::OP_DIV => bin_op!(/),
             OpCode::OP_NOT => {
                 let value = self.stack.pop().unwrap();
                 self.stack.push(value.is_falsey().into()).unwrap();
@@ -157,9 +170,25 @@ impl<'chunk> VM<'chunk> {
         Ok(())
     }
 
+    /// Pops two binary operands, returning them in `(left, right)` order.
+    /// The right operand is popped first because it is on top of the stack.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the stack contains fewer than two values. The compiler is
+    /// expected to ensure that both operands are present.
+    fn pop_operands(&mut self) -> (Value, Value) {
+        let r = self.stack.pop().unwrap();
+        let l = self.stack.pop().unwrap();
+        (l, r)
+    }
+
+    fn line(&mut self) -> usize {
+        self.chunk.get_line(self.ip - 1)
+    }
+
     fn error(&mut self, msg: &str) -> color_eyre::Report {
-        let line = self.chunk.get_line(self.ip - 1);
-        located!(msg, line).into()
+        located!(msg, self.line()).into()
     }
 
     #[cfg(feature = "trace")]
@@ -176,6 +205,7 @@ impl<'chunk> VM<'chunk> {
 mod tests {
     use super::*;
     use crate::errors::{StringError, assert_located};
+    use crate::value::Error as ValueError;
 
     use rstest::rstest;
 
@@ -329,11 +359,9 @@ mod tests {
     #[case::ge_greater(OpCode::OP_GE, 8.0, 2.0, true)]
     #[case::ge_equal(OpCode::OP_GE, 2.0, 2.0, true)]
     #[case::ge_less(OpCode::OP_GE, 2.0, 8.0, false)]
-    #[case::ge_nan(OpCode::OP_GE, f64::NAN, 2.0, false)]
     #[case::le_greater(OpCode::OP_LE, 8.0, 2.0, false)]
     #[case::le_equal(OpCode::OP_LE, 2.0, 2.0, true)]
     #[case::le_less(OpCode::OP_LE, 2.0, 8.0, true)]
-    #[case::le_nan(OpCode::OP_LE, 2.0, f64::NAN, false)]
     fn op_comparison_pushes_boolean(
         #[case] opcode: OpCode,
         #[case] left: f64,
@@ -407,49 +435,8 @@ mod tests {
         assert!(vm.stack.is_empty());
     }
 
-    #[rstest]
-    #[case(Value::nil, 2.0.into())]
-    #[case(true.into(), 2.0.into())]
-    #[case(8.0.into(), Value::nil)]
-    #[case(8.0.into(), false.into())]
-    #[case(true.into(), false.into())]
-    fn op_add_rejects_invalid_operands(#[case] left: Value, #[case] right: Value) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_ADD, 1);
-
-        let mut vm = VM::new(&chunk);
-        // Leave a value below the operands to check that the error clears the stack.
-        vm.stack.push(Value::nil).unwrap();
-        vm.stack.push(left).unwrap();
-        vm.stack.push(right).unwrap();
-
-        let Error::Runtime(err) = vm.run().unwrap_err() else {
-            panic!("expected a runtime error");
-        };
-        assert_located::<StringError>(err, 1, "both operands must be numbers or strings");
-        assert!(vm.stack.is_empty());
-    }
-
-    #[rstest]
-    #[case(Value::nil, 2.0.into())]
-    #[case(true.into(), 2.0.into())]
-    #[case(8.0.into(), Value::nil)]
-    #[case(8.0.into(), false.into())]
-    #[case(true.into(), false.into())]
-    fn op_numeric_binary_rejects_non_numbers(
-        #[values(
-            OpCode::OP_GT,
-            OpCode::OP_LT,
-            OpCode::OP_GE,
-            OpCode::OP_LE,
-            OpCode::OP_SUB,
-            OpCode::OP_MUL,
-            OpCode::OP_DIV
-        )]
-        opcode: OpCode,
-        #[case] left: Value,
-        #[case] right: Value,
-    ) {
+    #[track_caller]
+    fn binary_error(opcode: OpCode, left: Value, right: Value) -> color_eyre::Report {
         let mut chunk = Chunk::new();
         chunk.write_opcode(opcode, 1);
 
@@ -462,8 +449,67 @@ mod tests {
         let Error::Runtime(err) = vm.run().unwrap_err() else {
             panic!("expected a runtime error");
         };
-        assert_located::<StringError>(err, 1, "both operands must be numbers");
         assert!(vm.stack.is_empty());
+        err
+    }
+
+    #[rstest]
+    #[case(Value::nil, 2.0.into())]
+    #[case(true.into(), 2.0.into())]
+    #[case(8.0.into(), Value::nil)]
+    #[case(8.0.into(), false.into())]
+    #[case(true.into(), false.into())]
+    fn op_add_rejects_invalid_operands(#[case] left: Value, #[case] right: Value) {
+        let err = binary_error(OpCode::OP_ADD, left, right);
+        let expected = ValueError::InvalidAdd {
+            lhs: left.type_name(),
+            rhs: right.type_name(),
+        };
+        assert_located::<ValueError>(err, 1, &expected.to_string());
+    }
+
+    #[rstest]
+    #[case(Value::nil, 2.0.into())]
+    #[case(true.into(), 2.0.into())]
+    #[case(8.0.into(), Value::nil)]
+    #[case(8.0.into(), false.into())]
+    #[case(true.into(), false.into())]
+    #[case::nan_left(f64::NAN.into(), 2.0.into())]
+    #[case::nan_right(2.0.into(), f64::NAN.into())]
+    fn op_comparison_rejects_incomparable_values(
+        #[values(OpCode::OP_GT, OpCode::OP_LT, OpCode::OP_GE, OpCode::OP_LE)] opcode: OpCode,
+        #[case] left: Value,
+        #[case] right: Value,
+    ) {
+        let err = binary_error(opcode, left, right);
+        let expected = ValueError::InvalidCmp {
+            lhs: left.type_name(),
+            rhs: right.type_name(),
+        };
+        assert_located::<ValueError>(err, 1, &expected.to_string());
+    }
+
+    #[rstest]
+    #[case(Value::nil, 2.0.into())]
+    #[case(true.into(), 2.0.into())]
+    #[case(8.0.into(), Value::nil)]
+    #[case(8.0.into(), false.into())]
+    #[case(true.into(), false.into())]
+    fn op_arithmetic_rejects_non_numbers(
+        #[values(OpCode::OP_SUB, OpCode::OP_MUL, OpCode::OP_DIV)] opcode: OpCode,
+        #[case] left: Value,
+        #[case] right: Value,
+    ) {
+        let err = binary_error(opcode, left, right);
+        let lhs = left.type_name();
+        let rhs = right.type_name();
+        let expected = match opcode {
+            OpCode::OP_SUB => ValueError::InvalidSub { lhs, rhs },
+            OpCode::OP_MUL => ValueError::InvalidMul { lhs, rhs },
+            OpCode::OP_DIV => ValueError::InvalidDiv { lhs, rhs },
+            _ => unreachable!(),
+        };
+        assert_located::<ValueError>(err, 1, &expected.to_string());
     }
 
     #[rstest]
