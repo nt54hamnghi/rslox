@@ -12,10 +12,8 @@ struct LineStart {
 
 #[derive(Debug)]
 pub struct Chunk {
-    // stream of bytecode instructions
     code: Vec<u8>,
-    // constant table/pool
-    constants: Vec<Value>,
+    consts: Vec<Value>,
     lines: Vec<LineStart>,
 }
 
@@ -30,7 +28,7 @@ impl Chunk {
     pub fn new() -> Chunk {
         Self {
             code: Vec::new(),
-            constants: Vec::new(),
+            consts: Vec::new(),
             lines: Vec::new(),
         }
     }
@@ -40,19 +38,15 @@ impl Chunk {
     }
 
     pub fn values(&self) -> &[Value] {
-        &self.constants
+        &self.consts
     }
 
     /// Appends a byte and records the source line where it occurred.
     pub fn write_byte(&mut self, byte: u8, line: usize) {
         self.code.push(byte);
 
-        if !self.lines.is_empty() {
-            let last = self.lines.last().unwrap();
-            debug_assert!(line >= last.line);
-            if last.line == line {
-                return;
-            }
+        if self.lines.last().is_some_and(|last| last.line == line) {
+            return;
         }
 
         self.lines.push(LineStart {
@@ -76,8 +70,7 @@ impl Chunk {
     ///
     /// # Panics
     ///
-    /// Panics if the index into the constant table does not fit in 24 bits or if
-    /// `line` is less than the last recorded source line.
+    /// Panics if the index into the constant table does not fit in 24 bits.
     pub fn write_constant(&mut self, value: Value, line: usize) {
         let idx = self.add_constant(value);
 
@@ -97,8 +90,8 @@ impl Chunk {
 
     /// Adds a value to the constant table and returns its index.
     pub fn add_constant(&mut self, value: Value) -> usize {
-        self.constants.push(value);
-        self.constants.len() - 1
+        self.consts.push(value);
+        self.consts.len() - 1
     }
 
     /// Returns the source line associated with the byte at `offset` in the
@@ -261,7 +254,7 @@ mod tests {
         let chunk = Chunk::new();
 
         assert!(chunk.code.is_empty());
-        assert!(chunk.constants.is_empty());
+        assert!(chunk.consts.is_empty());
         assert!(chunk.lines.is_empty());
     }
 
@@ -270,7 +263,7 @@ mod tests {
         let chunk = Chunk::default();
 
         assert!(chunk.code.is_empty());
-        assert!(chunk.constants.is_empty());
+        assert!(chunk.consts.is_empty());
         assert!(chunk.lines.is_empty());
     }
 
@@ -329,12 +322,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn write_byte_panics_when_a_line_decreases() {
+    fn get_line_handles_decreasing_source_lines() {
         let mut chunk = Chunk::new();
 
-        chunk.write_byte(0, 11);
-        chunk.write_byte(1, 10);
+        chunk.write_byte(0, 10);
+        chunk.write_byte(1, 11);
+        chunk.write_byte(2, 10);
+        chunk.write_byte(3, 10);
+
+        assert_eq!(chunk.get_line(0), 10);
+        assert_eq!(chunk.get_line(1), 11);
+        assert_eq!(chunk.get_line(2), 10);
+        assert_eq!(chunk.get_line(3), 10);
     }
 
     #[rstest]
@@ -355,7 +354,7 @@ mod tests {
 
         assert_eq!(chunk.add_constant(1.5.into()), 0);
         assert_eq!(chunk.add_constant((-2.0).into()), 1);
-        assert_eq!(chunk.constants, [1.5, -2.0].map(Value::from));
+        assert_eq!(chunk.consts, [1.5, -2.0].map(Value::from));
     }
 
     #[test]
@@ -364,7 +363,7 @@ mod tests {
         chunk.write_constant(8.5.into(), 0);
 
         assert_eq!(chunk.code, [OpCode::OP_CONST as u8, 0]);
-        assert_eq!(chunk.constants, [Value::from(8.5)]);
+        assert_eq!(chunk.consts, [Value::from(8.5)]);
         assert_eq!(chunk.lines, [LineStart { offset: 0, line: 0 }]);
     }
 
@@ -379,12 +378,12 @@ mod tests {
         #[case] operands: Vec<u8>,
     ) {
         let mut chunk = Chunk::new();
-        chunk.constants.resize(index, 0.0.into());
+        chunk.consts.resize(index, 0.0.into());
 
         chunk.write_constant(8.5.into(), 42);
 
-        assert_eq!(chunk.constants.len(), index + 1);
-        assert_eq!(chunk.constants[index], 8.5.into());
+        assert_eq!(chunk.consts.len(), index + 1);
+        assert_eq!(chunk.consts[index], 8.5.into());
 
         let mut expected = vec![opcode as u8];
         expected.extend(operands);
@@ -402,7 +401,7 @@ mod tests {
     #[should_panic(expected = "assertion failed: idx < 2usize.pow(24)")]
     fn write_constant_rejects_an_index_larger_than_24_bits() {
         let mut chunk = Chunk::new();
-        chunk.constants.resize(0x01_00_00_00, 0.0.into());
+        chunk.consts.resize(0x01_00_00_00, 0.0.into());
 
         chunk.write_constant(8.5.into(), 42);
     }
@@ -429,7 +428,7 @@ mod tests {
     #[test]
     fn iterator_decodes_constant_long_instruction() {
         let mut chunk = Chunk::new();
-        chunk.constants.resize(256, 0.0.into());
+        chunk.consts.resize(256, 0.0.into());
         chunk.write_constant(1.5.into(), 0);
         let items: Vec<(usize, OpCode)> = chunk.iter().collect();
 

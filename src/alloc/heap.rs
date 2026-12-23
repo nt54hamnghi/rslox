@@ -80,16 +80,19 @@ pub mod string {
 
         pub fn as_str(&self) -> &str {
             // SAFETY:
-            // There's no way to change where the pointer points to, and the
-            // byte buffer it's pointing to remains at a stable address.
-            //
-            // The buffer is owned by a String stored in the interned string
-            // table. Since interned strings are never modified or removed,
-            // the buffer always contains valid UTF-8. Even if the underlying
-            // HashSet resizes, only the String structs are moved, not their
-            // byte buffers.
-            //
-            // The string table is only dropped when the thread terminates.
+            // The pointer points to a valid `str` since it's derived from a `&str`
+            // passed to `Str::new` and is stored in a private field. This also
+            // implies that the pointer is non-null and properly aligned.
+
+            // It's also dereferenceable because it points directly to the heap
+            // buffer of the interned `String`, and our access stays within the
+            // bounds of that allocation. The `String` is stored in a thread-local
+            // `HashSet` and stays alive until the thread terminates. Even if the
+            // `HashSet` resizes and moves the `String` structs, their heap buffers
+            // remain in place.
+
+            // Runtime string values are immutable, so we never hand out mutable
+            // references to them. All references are therefore shared.
             unsafe { &*self.ptr }
         }
 

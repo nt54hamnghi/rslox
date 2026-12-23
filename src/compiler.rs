@@ -193,13 +193,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compile_preserves_expression_lines() {
-        let chunk = compile_source("8\n+ -2");
+    #[rstest]
+    #[case::operator_on_second_line("8\n+ -2", 2)]
+    #[case::operator_on_first_line("8 +\n-2", 1)]
+    fn compile_preserves_expression_lines(#[case] source: &str, #[case] add_line: usize) {
+        let chunk = compile_source(source);
 
         assert_eq!(chunk.get_line(0), 1); // 8
         assert_eq!(chunk.get_line(2), 2); // 2
         assert_eq!(chunk.get_line(4), 2); // -
-        assert_eq!(chunk.get_line(5), 2); // +
+        assert_eq!(chunk.get_line(5), add_line); // +
     }
 }
