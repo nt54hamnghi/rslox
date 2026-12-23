@@ -175,21 +175,3 @@ impl From<Value> for Expr {
         Self::new_literal(value)
     }
 }
-
-impl From<GroupingExpr> for Expr {
-    fn from(expr: GroupingExpr) -> Self {
-        Self::new(Grouping(expr))
-    }
-}
-
-impl From<UnaryExpr> for Expr {
-    fn from(expr: UnaryExpr) -> Self {
-        Self::new(ExprKind::Unary(expr))
-    }
-}
-
-impl From<BinaryExpr> for Expr {
-    fn from(expr: BinaryExpr) -> Self {
-        Self::new(ExprKind::Binary(expr))
-    }
-}

@@ -1,59 +1,61 @@
-use std::iter::Peekable;
-
 use crate::alloc;
-use crate::ast::Ast;
 use crate::ast::expr::{Expr, Op};
+use crate::ast::{Ast, SourceLines};
 use crate::errors::located;
 use crate::scanner::Scanner;
 use crate::token::{Token, TokenKind};
 use crate::value::Value;
 
 pub fn parse(source: &str) -> color_eyre::Result<Ast> {
-    let mut parser = Parser::new(source);
+    let parser = Parser::new(source);
     parser.parse()
 }
 
 #[derive(Debug)]
 struct Parser<'src> {
-    scanner: Peekable<Scanner<'src>>,
-    line: usize,
+    scanner: Scanner<'src>,
+    lookahead: Option<Token<'src>>,
+    lines: SourceLines,
 }
 
 impl<'src> Parser<'src> {
     fn new(source: &'src str) -> Self {
         Self {
-            scanner: Scanner::new(source).peekable(),
-            line: 1,
+            scanner: Scanner::new(source),
+            lookahead: None,
+            lines: SourceLines::default(),
         }
     }
 
-    fn parse(&mut self) -> color_eyre::Result<Ast> {
-        self.expr(0)
+    fn parse(mut self) -> color_eyre::Result<Ast> {
+        let expr = self.expr(0)?;
+        Ok(Ast::new(expr, self.lines))
     }
 
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<Expr> {
         let Some(token) = self.next().transpose()? else {
-            return Err(located!("expected expression, found end of input", self.line).into());
+            return Err(located!(
+                "expected expression, found end of input",
+                self.scanner.line()
+            )
+            .into());
         };
 
         let mut lhs = match token.kind() {
             TokenKind::NUMBER => self.number(token),
             TokenKind::STRING => self.string(token),
-            TokenKind::NIL => Value::nil.into(),
-            TokenKind::TRUE => Value::from(true).into(),
-            TokenKind::FALSE => Value::from(false).into(),
-            TokenKind::LEFT_PAREN => self.grouping()?,
+            TokenKind::NIL => self.nil(token),
+            TokenKind::TRUE | TokenKind::FALSE => self.boolean(token),
+            TokenKind::LEFT_PAREN => self.grouping(token)?,
             _ => {
                 let Some(Rule { op, prec }) = token.prefix_rule() else {
                     let actual = token.kind();
-                    return Err(
-                        located!("expected expression, found {actual}", token.line())
-                            .at(token.lexeme())
-                            .into(),
-                    );
+                    return Err(located!("unexpected token {actual}", token.line())
+                        .at(token.lexeme())
+                        .into());
                 };
                 let expr = self.expr(prec as u8)?;
-                Expr::new_unary(op, expr)
+                self.record_expr(Expr::new_unary(op, expr), token.line())
             }
         };
 
@@ -61,8 +63,8 @@ impl<'src> Parser<'src> {
             let Some(token) = self.peek() else {
                 break;
             };
-
-            if let Some(Rule { op, prec }) = token?.infix_rule() {
+            let token = token?;
+            if let Some(Rule { op, prec }) = token.infix_rule() {
                 let (lbp, rbp) = match prec {
                     Precedence::EQUALITY
                     | Precedence::COMPARISON
@@ -76,10 +78,9 @@ impl<'src> Parser<'src> {
                 }
 
                 // consumed the operator token
-                let _ = self.next().unwrap();
-
+                let _ = self.next();
                 let rhs = self.expr(rbp)?;
-                lhs = Expr::new_binary(op, lhs, rhs);
+                lhs = self.record_expr(Expr::new_binary(op, lhs, rhs), token.line());
 
                 continue;
             }
@@ -90,10 +91,29 @@ impl<'src> Parser<'src> {
         Ok(lhs)
     }
 
-    fn grouping(&mut self) -> color_eyre::Result<Expr> {
+    fn grouping(&mut self, token: Token) -> color_eyre::Result<Expr> {
+        debug_assert_eq!(token.kind(), TokenKind::LEFT_PAREN);
+
         let expr = self.expr(0)?;
         self.consume(TokenKind::RIGHT_PAREN)?;
-        Ok(Expr::new_grouping(expr))
+        Ok(self.record_expr(Expr::new_grouping(expr), token.line()))
+    }
+
+    fn nil(&mut self, token: Token) -> Expr {
+        debug_assert_eq!(token.kind(), TokenKind::NIL);
+
+        let expr = Expr::from(Value::nil);
+        self.record_expr(expr, token.line())
+    }
+
+    fn boolean(&mut self, token: Token) -> Expr {
+        let boolean = match token.kind() {
+            TokenKind::TRUE => true,
+            TokenKind::FALSE => false,
+            _ => unreachable!(),
+        };
+        let expr = Expr::from(Value::from(boolean));
+        self.record_expr(expr, token.line())
     }
 
     fn number(&mut self, token: Token) -> Expr {
@@ -101,7 +121,8 @@ impl<'src> Parser<'src> {
 
         let lexeme = token.lexeme();
         let number = lexeme.parse::<f64>().unwrap();
-        Value::from(number).into()
+        let expr = Expr::from(Value::from(number));
+        self.record_expr(expr, token.line())
     }
 
     fn string(&mut self, token: Token) -> Expr {
@@ -109,31 +130,39 @@ impl<'src> Parser<'src> {
 
         let lexeme = token.lexeme();
         let string = alloc::heap::alloc_str(&lexeme[1..lexeme.len() - 1]);
-        Value::from(string).into()
+        let expr = Expr::from(Value::from(string));
+        self.record_expr(expr, token.line())
     }
 
-    /// Advances the scanner and returns the next token, updating the
-    /// current line on success.
+    fn record_expr(&mut self, expr: Expr, line: usize) -> Expr {
+        self.lines.insert(expr.id(), line);
+        expr
+    }
+
+    /// Consumes and returns the next token.
     fn next(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
+        self.lookahead
+            .take()
+            .map(Ok)
+            .or_else(|| self.scanner.next())
+    }
+
+    /// Returns the next token without consuming it.
+    ///
+    /// Scanner errors are consumed and propagated.
+    fn peek(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
+        if let Some(token) = self.lookahead {
+            return Some(Ok(token));
+        }
+
         let result = self.scanner.next()?;
         if let Ok(token) = &result {
-            self.line = token.line()
+            self.lookahead = Some(*token);
         }
         Some(result)
     }
 
-    /// Returns the next token without advancing the scanner, consuming
-    /// any scanner error to propagate it.
-    fn peek(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
-        let result = match self.scanner.peek()? {
-            Ok(token) => Ok(*token),
-            Err(_) => Err(self.scanner.next().unwrap().unwrap_err()),
-        };
-        Some(result)
-    }
-
-    /// Advances the scanner and returns the next token if it satisfies the
-    /// predicate, updating the current line on success.
+    /// Consumes the next token if it satisfies the predicate.
     ///
     /// Scanner errors are consumed and propagated.
     fn next_if(
@@ -147,24 +176,24 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Advances the scanner and returns the next token if it matches the
-    /// given kind, updating the current line on success.
+    /// Consumes the next token if it matches the given kind.
     ///
     /// Scanner errors are consumed and propagated.
     fn next_match(&mut self, kind: TokenKind) -> Option<color_eyre::Result<Token<'src>>> {
         self.next_if(|token| token.kind() == kind)
     }
 
-    /// Advances the scanner if the next token matches the expected kind,
-    /// updating the current line on success.
+    /// Consumes the next token if it matches the expected kind.
     ///
     /// Returns an error if the token does not match or the end of input
     /// is reached. Scanner errors are consumed and propagated.
     fn consume(&mut self, expected: TokenKind) -> color_eyre::Result<()> {
-        let token = self
-            .peek()
-            .transpose()?
-            .ok_or_else(|| located!("expected {expected}, found end of input", self.line))?;
+        let token = self.peek().transpose()?.ok_or_else(|| {
+            located!(
+                "expected {expected}, found end of input",
+                self.scanner.line()
+            )
+        })?;
 
         let actual = token.kind();
         if actual != expected {
@@ -268,6 +297,7 @@ impl<'src> Token<'src> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::expr::ExprKind;
     use crate::errors::{StringError, assert_located};
 
     use rstest::rstest;
@@ -284,6 +314,31 @@ mod tests {
     }
 
     #[rstest]
+    #[case::number("\n42", 2)]
+    #[case::nil("\nnil", 2)]
+    #[case::boolean("\ntrue", 2)]
+    #[case::string("\n\"lox\"", 2)]
+    #[case::multiline_string("\"a\nb\"", 2)]
+    #[case::grouping("\n(\n42\n)", 2)]
+    #[case::unary("\n-\n42", 2)]
+    fn records_expression_line(#[case] source: &str, #[case] line: usize) {
+        let ast = parse(source).unwrap();
+        assert_eq!(ast.line(ast.expr().id()), line);
+    }
+
+    #[test]
+    fn records_separate_lines_for_operator_and_operands() {
+        let ast = parse("1\n+\n2").unwrap();
+        let ExprKind::Binary(binary) = ast.expr().kind() else {
+            panic!("expected a binary expression");
+        };
+
+        assert_eq!(ast.line(binary.left.id()), 1);
+        assert_eq!(ast.line(ast.expr().id()), 2);
+        assert_eq!(ast.line(binary.right.id()), 3);
+    }
+
+    #[rstest]
     #[case::number("42", literal(42.0))]
     #[case::decimal("42.5", literal(42.5))]
     #[case::nil("nil", literal(Value::nil))]
@@ -292,7 +347,8 @@ mod tests {
     #[case::string("\"lox\"", literal(alloc::heap::alloc_str("lox")))]
     #[case::empty_string("\"\"", literal(alloc::heap::alloc_str("")))]
     fn parse_literal(#[case] source: &str, #[case] expected: Expr) {
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -317,7 +373,8 @@ mod tests {
         )
     )]
     fn parse_unary(#[case] source: &str, #[case] expected: Expr) {
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -327,7 +384,8 @@ mod tests {
     #[case::before_div("-8 / 2", Op::Div)]
     fn parse_unary_operator_precedence(#[case] source: &str, #[case] op: Op) {
         let expected = Expr::new_binary(op, Expr::new_unary(Op::Neg, literal(8.0)), literal(2.0));
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -343,7 +401,8 @@ mod tests {
     #[case::less_equal("8 <= 2", Op::Le)]
     fn parse_binary_operation(#[case] source: &str, #[case] op: Op) {
         let expected = Expr::new_binary(op, literal(8.0), literal(2.0));
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -362,7 +421,8 @@ mod tests {
     ) {
         let right = Expr::new_binary(higher_prec, literal(2.0), literal(3.0));
         let expected = Expr::new_binary(lower_prec, literal(1.0), right);
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -387,7 +447,8 @@ mod tests {
     ) {
         let left = Expr::new_binary(first_op, literal(8.0), literal(4.0));
         let expected = Expr::new_binary(second_op, left, literal(2.0));
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
@@ -417,12 +478,15 @@ mod tests {
         )
     )]
     fn parse_grouped_expression(#[case] source: &str, #[case] expected: Expr) {
-        assert_eq!(Parser::new(source).parse().unwrap(), expected);
+        let ast = Parser::new(source).parse().unwrap();
+        assert_eq!(ast.into_expr(), expected);
     }
 
     #[rstest]
     #[case::empty_source("", 1, "expected expression, found end of input")]
+    #[case::missing_operand("42 +\n\n", 3, "expected expression, found end of input")]
     #[case::missing_paren("(\n42", 2, "expected ), found end of input")]
+    #[case::trailing_comment("(42\n// comment\n", 3, "expected ), found end of input")]
     #[case::wrong_token("(42;", 1, "expected ), found ;")]
     #[case::scanner_error("\n@", 2, "unexpected character '@'")]
     #[case::lookahead_error("42\n@", 2, "unexpected character '@'")]
@@ -480,41 +544,39 @@ mod tests {
     }
 
     #[test]
-    fn next_consumes_token_and_updates_line() {
+    fn next_consumes_token() {
         let mut parser = Parser::new("\n+");
         let plus = Token::new("+", TokenKind::PLUS, 2);
 
         assert_eq!(parser.next().unwrap().unwrap(), plus);
-        assert_eq!(parser.line, 2);
         assert!(parser.next().is_none());
     }
 
     #[test]
-    fn peek_leaves_token_and_line_unchanged() {
+    fn peek_leaves_token_unchanged() {
         let mut parser = Parser::new("\n+");
         let plus = Token::new("+", TokenKind::PLUS, 2);
 
         assert_eq!(parser.peek().unwrap().unwrap(), plus);
-        assert_eq!(parser.line, 1);
+        assert_eq!(parser.peek().unwrap().unwrap(), plus);
         assert_eq!(parser.next().unwrap().unwrap(), plus);
-    }
-
-    #[test]
-    fn next_if_consumes_matching_token_and_updates_line() {
-        let mut parser = Parser::new("\n+");
-
-        let token = parser.next_if(|t| t.lexeme() == "+").unwrap().unwrap();
-        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
-        assert_eq!(parser.line, 2);
         assert!(parser.next().is_none());
     }
 
     #[test]
-    fn next_if_leaves_token_and_line_unchanged_on_mismatch() {
+    fn next_if_consumes_matching_token() {
+        let mut parser = Parser::new("\n+");
+
+        let token = parser.next_if(|t| t.lexeme() == "+").unwrap().unwrap();
+        assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn next_if_leaves_token_unchanged_on_mismatch() {
         let mut parser = Parser::new("\n+");
 
         assert!(parser.next_if(|t| t.lexeme() == "-").is_none());
-        assert_eq!(parser.line, 1);
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
     }
@@ -532,26 +594,23 @@ mod tests {
 
         let err = parser.next_if(|t| t.lexeme() == "+").unwrap().unwrap_err();
         assert_located::<StringError>(err, 2, "unexpected character '@'");
-        assert_eq!(parser.line, 1);
         assert!(parser.next().is_none());
     }
 
     #[test]
-    fn next_match_consumes_matching_token_and_updates_line() {
+    fn next_match_consumes_matching_token() {
         let mut parser = Parser::new("\n+");
 
         let token = parser.next_match(TokenKind::PLUS).unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
-        assert_eq!(parser.line, 2);
         assert!(parser.next().is_none());
     }
 
     #[test]
-    fn next_match_leaves_token_and_line_unchanged_on_mismatch() {
+    fn next_match_leaves_token_unchanged_on_mismatch() {
         let mut parser = Parser::new("\n+");
 
         assert!(parser.next_match(TokenKind::MINUS).is_none());
-        assert_eq!(parser.line, 1);
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
     }
@@ -569,33 +628,30 @@ mod tests {
 
         let err = parser.next_match(TokenKind::PLUS).unwrap().unwrap_err();
         assert_located::<StringError>(err, 2, "unexpected character '@'");
-        assert_eq!(parser.line, 1);
         assert!(parser.next().is_none());
     }
 
     #[test]
-    fn consume_advances_one_token_and_updates_line_on_match() {
+    fn consume_advances_one_token_on_match() {
         let mut parser = Parser::new("\n+-");
 
         parser.consume(TokenKind::PLUS).unwrap();
-        assert_eq!(parser.line, 2);
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("-", TokenKind::MINUS, 2));
     }
 
     #[test]
-    fn consume_leaves_token_and_line_unchanged_on_mismatch() {
+    fn consume_leaves_token_unchanged_on_mismatch() {
         let mut parser = Parser::new("\n+");
 
         let err = parser.consume(TokenKind::MINUS).unwrap_err();
         assert_located::<StringError>(err, 2, "expected -, found +");
-        assert_eq!(parser.line, 1);
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
     }
 
     #[test]
-    fn consume_reports_eof_on_current_line() {
+    fn consume_reports_eof() {
         let mut parser = Parser::new("\n+");
         parser.next().unwrap().unwrap();
 
@@ -609,7 +665,6 @@ mod tests {
 
         let err = parser.consume(TokenKind::PLUS).unwrap_err();
         assert_located::<StringError>(err, 2, "unexpected character '@'");
-        assert_eq!(parser.line, 1);
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
     }

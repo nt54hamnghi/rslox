@@ -85,6 +85,10 @@ impl<'src> Scanner<'src> {
         }
     }
 
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
     /// Consumes and returns the next character if it matches `pred`.
     fn next_char_if(&mut self, pred: impl FnOnce(char) -> bool) -> Option<(usize, char)> {
         self.chars.next_if(|(_, c)| pred(*c))
