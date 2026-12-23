@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use crate::ast::NodeId;
-use crate::ast::expr::ExprKind::Grouping;
 use crate::value::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,61 +77,61 @@ impl Expr {
         &self.kind
     }
 
-    /// Consumes this expression and returns its node ID and literal value.
+    /// Returns the node ID and a reference to the literal value.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Literal`].
-    pub fn unwrap_literal(self) -> (NodeId, Value) {
-        let ExprKind::Literal(value) = self.kind else {
+    pub fn expect_literal(&self) -> (NodeId, &Value) {
+        let ExprKind::Literal(value) = &self.kind else {
             panic!();
         };
         (self.id, value)
     }
 
-    /// Consumes this expression and returns its node ID and variable name.
+    /// Returns the node ID and a reference to the variable name.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Var`].
-    pub fn unwrap_var(self) -> (NodeId, String) {
-        let ExprKind::Var(name) = self.kind else {
+    pub fn expect_var(&self) -> (NodeId, &str) {
+        let ExprKind::Var(name) = &self.kind else {
             panic!();
         };
         (self.id, name)
     }
 
-    /// Consumes this expression and returns its node ID and grouping expression.
+    /// Returns the node ID and a reference to the grouping expression.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Grouping`].
-    pub fn unwrap_grouping(self) -> (NodeId, GroupingExpr) {
-        let ExprKind::Grouping(expr) = self.kind else {
+    pub fn expect_grouping(&self) -> (NodeId, &GroupingExpr) {
+        let ExprKind::Grouping(expr) = &self.kind else {
             panic!();
         };
         (self.id, expr)
     }
 
-    /// Consumes this expression and returns its node ID and unary expression.
+    /// Returns the node ID and a reference to the unary expression.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Unary`].
-    pub fn unwrap_unary(self) -> (NodeId, UnaryExpr) {
-        let ExprKind::Unary(expr) = self.kind else {
+    pub fn expect_unary(&self) -> (NodeId, &UnaryExpr) {
+        let ExprKind::Unary(expr) = &self.kind else {
             panic!();
         };
         (self.id, expr)
     }
 
-    /// Consumes this expression and returns its node ID and binary expression.
+    /// Returns the node ID and a reference to the binary expression.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Binary`].
-    pub fn unwrap_binary(self) -> (NodeId, BinaryExpr) {
-        let ExprKind::Binary(expr) = self.kind else {
+    pub fn expect_binary(&self) -> (NodeId, &BinaryExpr) {
+        let ExprKind::Binary(expr) = &self.kind else {
             panic!();
         };
         (self.id, expr)

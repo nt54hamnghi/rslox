@@ -42,8 +42,7 @@ impl Ast {
         self.lines.get(&id).copied().unwrap()
     }
 
-    #[cfg(test)]
-    pub fn expr(&self) -> &Expr {
+    pub fn body(&self) -> &Expr {
         &self.body
     }
 

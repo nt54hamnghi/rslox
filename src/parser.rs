@@ -323,18 +323,18 @@ mod tests {
     #[case::unary("\n-\n42", 2)]
     fn records_expression_line(#[case] source: &str, #[case] line: usize) {
         let ast = parse(source).unwrap();
-        assert_eq!(ast.line(ast.expr().id()), line);
+        assert_eq!(ast.line(ast.body().id()), line);
     }
 
     #[test]
     fn records_separate_lines_for_operator_and_operands() {
         let ast = parse("1\n+\n2").unwrap();
-        let ExprKind::Binary(binary) = ast.expr().kind() else {
+        let ExprKind::Binary(binary) = ast.body().kind() else {
             panic!("expected a binary expression");
         };
 
         assert_eq!(ast.line(binary.left.id()), 1);
-        assert_eq!(ast.line(ast.expr().id()), 2);
+        assert_eq!(ast.line(ast.body().id()), 2);
         assert_eq!(ast.line(binary.right.id()), 3);
     }
 

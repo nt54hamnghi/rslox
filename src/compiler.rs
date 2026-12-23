@@ -1,12 +1,7 @@
-use std::iter::Peekable;
-
-use crate::alloc;
 use crate::ast::Ast;
+use crate::ast::expr::{Expr, ExprKind, Op};
 use crate::chunk::Chunk;
-use crate::errors::located;
 use crate::opcode::OpCode;
-use crate::scanner::Scanner;
-use crate::token::{Token, TokenKind};
 use crate::value::Value;
 
 pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
@@ -26,24 +21,185 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     }
 
     fn compile(&mut self) -> color_eyre::Result<()> {
-        self.expr()
+        self.expr(self.ast.body())?;
+        self.emit_opcode(OpCode::OP_RET, 42); // temporary
+        Ok(())
     }
 
-    fn expr(&mut self) -> color_eyre::Result<()> {
-        todo!()
+    fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+        match expr.kind() {
+            ExprKind::Literal(_) => self.literal(expr),
+            ExprKind::Var(_) => todo!(),
+            ExprKind::Grouping(_) => self.grouping(expr),
+            ExprKind::Unary(_) => self.unary(expr),
+            ExprKind::Binary(_) => self.binary(expr),
+        }
     }
 
-    //     fn emit_byte(&mut self, byte: u8) {
-    //         debug_assert_ne!(self.line, 0);
-    //         self.chunk.write_byte(byte, self.line);
-    //     }
-    //
-    //     fn emit_opcode(&mut self, opcode: OpCode) {
-    //         self.emit_byte(opcode as u8);
-    //     }
-    //
-    //     fn emit_constant(&mut self, value: Value) {
-    //         debug_assert_ne!(self.line, 0);
-    //         self.chunk.write_constant(value, self.line);
-    //     }
+    fn literal(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+        let (id, value) = expr.expect_literal();
+        let line = self.ast.line(id);
+        self.emit_constant(*value, line);
+        Ok(())
+    }
+
+    fn grouping(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+        let (_, grp) = expr.expect_grouping();
+        self.expr(&grp.expr)
+    }
+
+    fn unary(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+        let (id, unary) = expr.expect_unary();
+        self.expr(&unary.operand)?;
+        let opcode = unary.op.into();
+        let line = self.ast.line(id);
+        self.emit_opcode(opcode, line);
+        Ok(())
+    }
+
+    fn binary(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+        let (id, binary) = expr.expect_binary();
+        self.expr(&binary.left)?;
+        self.expr(&binary.right)?;
+        let opcode = binary.op.into();
+        let line = self.ast.line(id);
+        self.emit_opcode(opcode, line);
+        Ok(())
+    }
+
+    fn emit_byte(&mut self, byte: u8, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_byte(byte, line);
+    }
+
+    fn emit_opcode(&mut self, opcode: OpCode, line: usize) {
+        self.emit_byte(opcode as u8, line);
+    }
+
+    fn emit_constant(&mut self, value: Value, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_constant(value, line);
+    }
+}
+
+impl From<Op> for OpCode {
+    fn from(op: Op) -> Self {
+        match op {
+            Op::Add => Self::OP_ADD,
+            Op::Sub => Self::OP_SUB,
+            Op::Mul => Self::OP_MUL,
+            Op::Div => Self::OP_DIV,
+            Op::Neg => Self::OP_NEG,
+            Op::Eq => Self::OP_EQ,
+            Op::Ne => Self::OP_NE,
+            Op::Gt => Self::OP_GT,
+            Op::Ge => Self::OP_GE,
+            Op::Lt => Self::OP_LT,
+            Op::Le => Self::OP_LE,
+            Op::Not => Self::OP_NOT,
+            Op::And | Op::Or => todo!("short-circuit logical operators"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alloc::heap::alloc_str;
+    use crate::opcode::OpCode::*;
+    use crate::parser::parse;
+
+    use rstest::rstest;
+
+    fn compile_source(source: &str) -> Chunk {
+        let ast = parse(source).unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+        chunk
+    }
+
+    #[rstest]
+    #[case::number("42", Value::number(42.0))]
+    #[case::nil("nil", Value::nil)]
+    #[case::true_boolean("true", Value::boolean(true))]
+    #[case::false_boolean("false", Value::boolean(false))]
+    #[case::string("\"lox\"", Value::string(alloc_str("lox")))]
+    fn compile_literal(#[case] source: &str, #[case] value: Value) {
+        let chunk = compile_source(source);
+
+        assert_eq!(chunk.values(), &[value]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_RET as u8]);
+    }
+
+    #[rstest]
+    #[case::negate("-42", Value::number(42.0), OP_NEG)]
+    #[case::logical_not("!true", Value::boolean(true), OP_NOT)]
+    fn compile_unary(#[case] source: &str, #[case] operand: Value, #[case] opcode: OpCode) {
+        let chunk = compile_source(source);
+
+        assert_eq!(chunk.values(), &[operand]);
+        assert_eq!(
+            chunk.code(),
+            &[OP_CONST as u8, 0, opcode as u8, OP_RET as u8]
+        );
+    }
+
+    #[rstest]
+    #[case::add("8 + 2", OP_ADD)]
+    #[case::sub("8 - 2", OP_SUB)]
+    #[case::mul("8 * 2", OP_MUL)]
+    #[case::div("8 / 2", OP_DIV)]
+    #[case::equal("8 == 2", OP_EQ)]
+    #[case::not_equal("8 != 2", OP_NE)]
+    #[case::greater("8 > 2", OP_GT)]
+    #[case::greater_equal("8 >= 2", OP_GE)]
+    #[case::less("8 < 2", OP_LT)]
+    #[case::less_equal("8 <= 2", OP_LE)]
+    fn compile_binary(#[case] source: &str, #[case] opcode: OpCode) {
+        let chunk = compile_source(source);
+
+        assert_eq!(chunk.values(), &[8.0, 2.0].map(Value::from));
+        assert_eq!(
+            chunk.code(),
+            &[
+                OP_CONST as u8,
+                0,
+                OP_CONST as u8,
+                1,
+                opcode as u8,
+                OP_RET as u8
+            ]
+        );
+    }
+
+    #[test]
+    fn compile_grouped_expression() {
+        let chunk = compile_source("8 - (4 + 2)");
+
+        assert_eq!(chunk.values(), &[8.0, 4.0, 2.0].map(Value::from));
+        assert_eq!(
+            chunk.code(),
+            &[
+                OP_CONST as u8,
+                0,
+                OP_CONST as u8,
+                1,
+                OP_CONST as u8,
+                2,
+                OP_ADD as u8,
+                OP_SUB as u8,
+                OP_RET as u8,
+            ]
+        );
+    }
+
+    #[test]
+    fn compile_preserves_expression_lines() {
+        let chunk = compile_source("8\n+ -2");
+
+        assert_eq!(chunk.get_line(0), 1); // 8
+        assert_eq!(chunk.get_line(2), 2); // 2
+        assert_eq!(chunk.get_line(4), 2); // -
+        assert_eq!(chunk.get_line(5), 2); // +
+    }
 }
