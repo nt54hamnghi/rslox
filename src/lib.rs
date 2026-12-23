@@ -1,8 +1,10 @@
 mod alloc;
+mod ast;
 mod chunk;
 mod compiler;
 pub mod errors;
 mod opcode;
+mod parser;
 mod scanner;
 mod token;
 mod value;

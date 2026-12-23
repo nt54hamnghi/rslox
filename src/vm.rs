@@ -4,6 +4,7 @@ use crate::chunk::{Chunk, decode_u24_le};
 use crate::compiler::compile;
 use crate::errors::{Error, LocationContext, located};
 use crate::opcode::OpCode;
+use crate::parser::parse;
 use crate::value::Value;
 
 pub struct VM<'chunk> {
@@ -26,7 +27,8 @@ impl<'chunk> VM<'chunk> {
 
     pub fn interpret(source: &str) -> Result<(), Error> {
         let mut chunk = Chunk::new();
-        compile(source, &mut chunk).map_err(Error::Compile)?;
+        let ast = parse(source).map_err(Error::Compile)?;
+        compile(&ast, &mut chunk).map_err(Error::Compile)?;
         let mut vm = VM::new(&chunk);
         vm.run()
     }
