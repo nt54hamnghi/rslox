@@ -144,14 +144,14 @@ impl Chunk {
         match opcode {
             OpCode::OP_CONST => {
                 let index = self.code[offset + 1] as usize;
-                let value = self.constants[index];
-                println!("{opcode:<18} {index:>4} {value:?}");
+                let value = self.consts[index];
+                println!("{:<18} {index:>4} {value:?}", opcode.to_string());
             }
             OpCode::OP_CONST_24 => {
                 let bytes = &self.code[offset + 1..=offset + 3];
                 let index = decode_u24_le(bytes);
-                let value = self.constants[index];
-                println!("{opcode:<18} {index:>4} {value:?}");
+                let value = self.consts[index];
+                println!("{:<18} {index:>4} {value:?}", opcode.to_string());
             }
             OpCode::OP_NIL
             | OpCode::OP_TRUE
