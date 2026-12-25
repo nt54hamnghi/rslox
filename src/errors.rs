@@ -161,3 +161,126 @@ where
     assert_eq!(err.line(), line);
     assert_eq!(err.into_inner().to_string(), msg);
 }
+
+#[derive(Debug)]
+pub struct ErrorGroup(Vec<color_eyre::Report>);
+
+impl ErrorGroup {
+    pub fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &color_eyre::Report> {
+        self.0.iter()
+    }
+
+    pub fn push(&mut self, err: impl Into<color_eyre::Report>) {
+        self.0.push(err.into());
+    }
+
+    pub fn extend<T, E>(&mut self, iter: T)
+    where
+        E: Into<color_eyre::Report>,
+        T: IntoIterator<Item = E>,
+    {
+        let errs = iter.into_iter().map(Into::into);
+        self.0.extend(errs);
+    }
+
+    pub fn into_report(self) -> color_eyre::Report {
+        #[derive(Debug, thiserror::Error)]
+        #[error("{0}")]
+        struct Inner(ErrorGroup);
+
+        Inner(self).into()
+    }
+}
+
+impl IntoIterator for ErrorGroup {
+    type Item = color_eyre::Report;
+    type IntoIter = std::vec::IntoIter<Self::Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl fmt::Display for ErrorGroup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, err) in self.iter().enumerate() {
+            if i > 0 {
+                writeln!(f)?;
+            }
+            write!(f, "{err}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rstest::rstest;
+
+    impl ErrorGroup {
+        fn messages(&self) -> Vec<String> {
+            self.iter().map(ToString::to_string).collect()
+        }
+    }
+
+    #[test]
+    fn new_error_group_is_empty() {
+        let group = ErrorGroup::new();
+        assert!(group.is_empty());
+    }
+
+    #[test]
+    fn push_preserves_insertion_order() {
+        let mut group = ErrorGroup::new();
+        group.push(StringError::new("first"));
+        group.push(StringError::new("second"));
+
+        assert!(!group.is_empty());
+        assert_eq!(group.messages(), ["first", "second"]);
+    }
+
+    #[test]
+    fn extend_appends_errors_from_another_group() {
+        let mut group = ErrorGroup::new();
+        group.push(StringError::new("first"));
+
+        let mut other = ErrorGroup::new();
+        other.push(StringError::new("second"));
+        other.push(StringError::new("third"));
+        group.extend(other);
+
+        assert_eq!(group.messages(), ["first", "second", "third"]);
+    }
+
+    #[rstest]
+    #[case::empty(&[], "")]
+    #[case::single(&["first"], "first")]
+    #[case::multiple(&["first", "second", "third"], "first\nsecond\nthird")]
+    fn display_error_group(#[case] messages: &[&str], #[case] expected: &str) {
+        let mut group = ErrorGroup::new();
+        group.extend(messages.iter().copied().map(StringError::new));
+
+        assert_eq!(group.to_string(), expected);
+    }
+
+    #[test]
+    fn into_report_preserves_display() {
+        let mut group = ErrorGroup::new();
+        group.push(StringError::new("first"));
+        group.push(StringError::new("second"));
+        let expected = group.to_string();
+
+        let report = group.into_report();
+        assert_eq!(report.to_string(), expected);
+    }
+}
