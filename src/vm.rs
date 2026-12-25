@@ -522,8 +522,8 @@ mod tests {
         chunk.write_opcode(OpCode::OP_EQ, 1);
 
         let mut vm = VM::new(&chunk);
-        let left = vm.heap.alloc_str(left).into();
-        let right = vm.heap.alloc_str(right).into();
+        let left = vm.heap.alloc_str(left.to_string()).into();
+        let right = vm.heap.alloc_str(right.to_string()).into();
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
         vm.run().unwrap();
@@ -537,8 +537,8 @@ mod tests {
         chunk.write_opcode(OpCode::OP_ADD, 1);
 
         let mut vm = VM::new(&chunk);
-        let left = vm.heap.alloc_str("left").into();
-        let right = vm.heap.alloc_str("-right").into();
+        let left = vm.heap.alloc_str("left".to_string()).into();
+        let right = vm.heap.alloc_str("-right".to_string()).into();
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
         vm.run().unwrap();

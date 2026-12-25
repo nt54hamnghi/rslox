@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::ops;
 
-use crate::alloc::heap::string::Str;
+use crate::alloc::string::Str;
 
 type TypeName = &'static str;
 
@@ -148,7 +148,8 @@ impl_convert!(Str, string);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc::heap::alloc_str;
+    use crate::alloc::intern_str;
+
     use rstest::rstest;
 
     #[rstest]
@@ -173,8 +174,8 @@ mod tests {
     #[case::false_boolean(Value::boolean(false), "false")]
     #[case::whole_number(Value::number(42.0), "42")]
     #[case::fraction(Value::number(-1.5), "-1.5")]
-    #[case::string(Value::string(alloc_str("42")), "\"42\"")]
-    #[case::empty_string(Value::string(alloc_str("")), "\"\"")]
+    #[case::string(Value::string(intern_str("42")), "\"42\"")]
+    #[case::empty_string(Value::string(intern_str("")), "\"\"")]
     fn display(#[case] value: Value, #[case] expected: &str) {
         assert_eq!(value.to_string(), expected);
     }
@@ -183,7 +184,7 @@ mod tests {
     #[case::nil(Value::nil, "nil")]
     #[case::boolean(Value::boolean(true), "boolean")]
     #[case::number(Value::number(42.0), "number")]
-    #[case::string(Value::string(alloc_str("lox")), "string")]
+    #[case::string(Value::string(intern_str("lox")), "string")]
     fn type_name(#[case] value: Value, #[case] expected: &str) {
         assert_eq!(value.type_name(), expected);
     }
@@ -200,7 +201,7 @@ mod tests {
     #[rstest]
     #[case::nil(Value::nil)]
     #[case::number(Value::number(1.0))]
-    #[case::string(Value::string(alloc_str("true")))]
+    #[case::string(Value::string(intern_str("true")))]
     fn bool_rejects_non_booleans(#[case] input: Value) {
         let err = bool::try_from(input).unwrap_err();
         assert_invalid_conversion(err, input, "boolean");
@@ -209,7 +210,7 @@ mod tests {
     #[rstest]
     #[case::nil(Value::nil)]
     #[case::boolean(Value::boolean(true))]
-    #[case::string(Value::string(alloc_str("42")))]
+    #[case::string(Value::string(intern_str("42")))]
     fn f64_rejects_non_numbers(#[case] input: Value) {
         let err = f64::try_from(input).unwrap_err();
         assert_invalid_conversion(err, input, "number");
@@ -239,7 +240,7 @@ mod tests {
     #[case::nil(Value::nil)]
     #[case::boolean_true(Value::boolean(true))]
     #[case::boolean_false(Value::boolean(false))]
-    #[case::string(Value::string(alloc_str("lox")))]
+    #[case::string(Value::string(intern_str("lox")))]
     fn equal_non_numbers_compare_equal(#[case] value: Value) {
         assert_eq!(value.partial_cmp(&value), Some(std::cmp::Ordering::Equal));
     }
@@ -247,7 +248,7 @@ mod tests {
     #[rstest]
     #[case::mixed(Value::number(1.0), Value::boolean(true))]
     #[case::booleans(Value::boolean(false), Value::boolean(true))]
-    #[case::strings(Value::string(alloc_str("a")), Value::string(alloc_str("b")))]
+    #[case::strings(Value::string(intern_str("a")), Value::string(intern_str("b")))]
     fn incomparable_values(#[case] lhs: Value, #[case] rhs: Value) {
         assert_eq!(lhs.partial_cmp(&rhs), None);
         assert_eq!(rhs.partial_cmp(&lhs), None);
@@ -270,10 +271,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::both_non_numbers(Value::string(alloc_str("a")), Value::string(alloc_str("b")))]
+    #[case::both_non_numbers(Value::string(intern_str("a")), Value::string(intern_str("b")))]
     #[case::nil(Value::nil, Value::number(1.0))]
     #[case::boolean(Value::boolean(false), Value::number(1.0))]
-    #[case::string(Value::string(alloc_str("a")), Value::number(1.0))]
+    #[case::string(Value::string(intern_str("a")), Value::number(1.0))]
     fn sub_rejects_non_numbers(#[case] lhs: Value, #[case] rhs: Value) {
         let err = (lhs - rhs).unwrap_err();
         let Error::InvalidSub { lhs: l, rhs: r } = err else {
@@ -284,10 +285,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::both_non_numbers(Value::string(alloc_str("a")), Value::string(alloc_str("b")))]
+    #[case::both_non_numbers(Value::string(intern_str("a")), Value::string(intern_str("b")))]
     #[case::nil(Value::nil, Value::number(1.0))]
     #[case::boolean(Value::boolean(false), Value::number(1.0))]
-    #[case::string(Value::string(alloc_str("a")), Value::number(1.0))]
+    #[case::string(Value::string(intern_str("a")), Value::number(1.0))]
     fn mul_rejects_non_numbers(#[case] lhs: Value, #[case] rhs: Value) {
         let err = (lhs * rhs).unwrap_err();
         let Error::InvalidMul { lhs: l, rhs: r } = err else {
@@ -298,10 +299,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::both_non_numbers(Value::string(alloc_str("a")), Value::string(alloc_str("b")))]
+    #[case::both_non_numbers(Value::string(intern_str("a")), Value::string(intern_str("b")))]
     #[case::nil(Value::nil, Value::number(1.0))]
     #[case::boolean(Value::boolean(false), Value::number(1.0))]
-    #[case::string(Value::string(alloc_str("a")), Value::number(1.0))]
+    #[case::string(Value::string(intern_str("a")), Value::number(1.0))]
     fn div_rejects_non_numbers(#[case] lhs: Value, #[case] rhs: Value) {
         let err = (lhs / rhs).unwrap_err();
         let Error::InvalidDiv { lhs: l, rhs: r } = err else {

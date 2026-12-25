@@ -35,7 +35,7 @@ pub struct Expr {
 impl Expr {
     fn new(kind: ExprKind) -> Self {
         Self {
-            id: NodeId::next_id(),
+            id: NodeId::next(),
             kind,
         }
     }

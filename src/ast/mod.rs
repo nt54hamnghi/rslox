@@ -7,13 +7,12 @@ use crate::ast::expr::Expr;
 pub mod expr;
 pub mod stmt;
 
-static NEXT_NODE_ID: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(usize);
 
 impl NodeId {
-    fn next_id() -> Self {
+    fn next() -> Self {
+        static NEXT_NODE_ID: AtomicUsize = AtomicUsize::new(0);
         Self(NEXT_NODE_ID.fetch_add(1, Ordering::Relaxed))
     }
 }

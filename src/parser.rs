@@ -129,7 +129,7 @@ impl<'src> Parser<'src> {
         debug_assert_eq!(token.kind(), TokenKind::STRING);
 
         let lexeme = token.lexeme();
-        let string = alloc::heap::alloc_str(&lexeme[1..lexeme.len() - 1]);
+        let string = alloc::intern_str(&lexeme[1..lexeme.len() - 1]);
         let expr = Expr::from(Value::from(string));
         self.record_expr(expr, token.line())
     }
@@ -297,6 +297,7 @@ impl<'src> Token<'src> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alloc::intern_str;
     use crate::ast::expr::ExprKind;
     use crate::errors::{StringError, assert_located};
 
@@ -344,8 +345,8 @@ mod tests {
     #[case::nil("nil", literal(Value::nil))]
     #[case::true_boolean("true", literal(true))]
     #[case::false_boolean("false", literal(false))]
-    #[case::string("\"lox\"", literal(alloc::heap::alloc_str("lox")))]
-    #[case::empty_string("\"\"", literal(alloc::heap::alloc_str("")))]
+    #[case::string("\"lox\"", literal(intern_str("lox")))]
+    #[case::empty_string("\"\"", literal(intern_str("")))]
     fn parse_literal(#[case] source: &str, #[case] expected: Expr) {
         let ast = Parser::new(source).parse().unwrap();
         assert_eq!(ast.into_expr(), expected);

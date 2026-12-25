@@ -105,7 +105,7 @@ impl From<Op> for OpCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc::heap::alloc_str;
+    use crate::alloc::intern_str;
     use crate::opcode::OpCode::*;
     use crate::parser::parse;
 
@@ -123,7 +123,7 @@ mod tests {
     #[case::nil("nil", Value::nil)]
     #[case::true_boolean("true", Value::boolean(true))]
     #[case::false_boolean("false", Value::boolean(false))]
-    #[case::string("\"lox\"", Value::string(alloc_str("lox")))]
+    #[case::string("\"lox\"", Value::string(intern_str("lox")))]
     fn compile_literal(#[case] source: &str, #[case] value: Value) {
         let chunk = compile_source(source);
 
