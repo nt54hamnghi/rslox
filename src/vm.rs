@@ -118,6 +118,9 @@ impl<'chunk> VM<'chunk> {
                 let constant = self.read_constant_24();
                 self.stack.push(constant)?;
             }
+            OpCode::OP_POP => {
+                self.stack.pop().unwrap();
+            }
             OpCode::OP_EQ => {
                 let (l, r) = self.pop_operands();
                 let v = l == r;
@@ -163,10 +166,11 @@ impl<'chunk> VM<'chunk> {
                 };
                 self.stack.push((-n).into()).unwrap();
             }
-            OpCode::OP_RET => {
+            OpCode::OP_PRINT => {
                 let value = self.stack.pop().unwrap();
                 println!("{}", value);
             }
+            OpCode::OP_RET => todo!(),
         };
 
         Ok(())
@@ -529,6 +533,21 @@ mod tests {
         vm.run().unwrap();
 
         assert_eq!(vm.stack.as_slice(), &[expected.into()]);
+    }
+
+    #[rstest]
+    #[case::pop(OpCode::OP_POP)]
+    #[case::print(OpCode::OP_PRINT)]
+    fn pops_the_top_value(#[case] opcode: OpCode) {
+        let mut chunk = Chunk::new();
+        chunk.write_opcode(opcode, 1);
+
+        let mut vm = VM::new(&chunk);
+        vm.stack.push(1.0.into()).unwrap();
+        vm.stack.push(2.0.into()).unwrap();
+        vm.run().unwrap();
+
+        assert_eq!(vm.stack.as_slice(), &[1.0.into()]);
     }
 
     #[test]

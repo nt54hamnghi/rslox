@@ -1,5 +1,6 @@
 use crate::alloc;
 use crate::ast::expr::{Expr, Op};
+use crate::ast::stmt::Stmt;
 use crate::ast::{Ast, SourceLines};
 use crate::errors::located;
 use crate::scanner::Scanner;
@@ -8,7 +9,14 @@ use crate::value::Value;
 
 pub fn parse(source: &str) -> color_eyre::Result<Ast> {
     let parser = Parser::new(source);
-    parser.parse()
+    parser.program()
+}
+
+#[cfg(test)]
+pub(crate) fn parse_expr(source: &str) -> color_eyre::Result<(Expr, SourceLines)> {
+    let mut parser = Parser::new(source);
+    let expr = parser.expr(0)?;
+    Ok((expr, parser.lines))
 }
 
 #[derive(Debug)]
@@ -27,9 +35,46 @@ impl<'src> Parser<'src> {
         }
     }
 
-    fn parse(mut self) -> color_eyre::Result<Ast> {
+    // program ::= declaration* EOF ;
+    fn program(mut self) -> color_eyre::Result<Ast> {
+        let mut body = Vec::new();
+
+        while self.peek().transpose()?.is_some() {
+            let decl = self.decl()?;
+            body.push(decl);
+        }
+
+        Ok(Ast::new(body, self.lines))
+    }
+
+    // declaration ::= varDecl
+    //               | statement ;
+    fn decl(&mut self) -> color_eyre::Result<Stmt> {
+        self.stmt()
+    }
+
+    // statement ::= exprStmt
+    //             | printStmt ;
+    fn stmt(&mut self) -> color_eyre::Result<Stmt> {
+        if let Some(token) = self.next_match(TokenKind::PRINT).transpose()? {
+            self.print_stmt(token)
+        } else {
+            self.expr_stmt()
+        }
+    }
+
+    fn print_stmt(&mut self, token: Token) -> color_eyre::Result<Stmt> {
         let expr = self.expr(0)?;
-        Ok(Ast::new(expr, self.lines))
+        self.consume(TokenKind::SEMICOLON)?;
+        let stmt = self.record_stmt(Stmt::new_print(expr), token.line());
+        Ok(stmt)
+    }
+
+    fn expr_stmt(&mut self) -> color_eyre::Result<Stmt> {
+        let expr = self.expr(0)?;
+        let token = self.consume(TokenKind::SEMICOLON)?;
+        let stmt = self.record_stmt(Stmt::new_expr(expr), token.line());
+        Ok(stmt)
     }
 
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<Expr> {
@@ -139,6 +184,11 @@ impl<'src> Parser<'src> {
         expr
     }
 
+    fn record_stmt(&mut self, stmt: Stmt, line: usize) -> Stmt {
+        self.lines.insert(stmt.id(), line);
+        stmt
+    }
+
     /// Consumes and returns the next token.
     fn next(&mut self) -> Option<color_eyre::Result<Token<'src>>> {
         self.lookahead
@@ -187,7 +237,7 @@ impl<'src> Parser<'src> {
     ///
     /// Returns an error if the token does not match or the end of input
     /// is reached. Scanner errors are consumed and propagated.
-    fn consume(&mut self, expected: TokenKind) -> color_eyre::Result<()> {
+    fn consume(&mut self, expected: TokenKind) -> color_eyre::Result<Token<'src>> {
         let token = self.peek().transpose()?.ok_or_else(|| {
             located!(
                 "expected {expected}, found end of input",
@@ -205,7 +255,7 @@ impl<'src> Parser<'src> {
         }
 
         self.next().unwrap()?;
-        Ok(())
+        Ok(token)
     }
 }
 
@@ -315,188 +365,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::number("\n42", 2)]
-    #[case::nil("\nnil", 2)]
-    #[case::boolean("\ntrue", 2)]
-    #[case::string("\n\"lox\"", 2)]
-    #[case::multiline_string("\"a\nb\"", 2)]
-    #[case::grouping("\n(\n42\n)", 2)]
-    #[case::unary("\n-\n42", 2)]
-    fn records_expression_line(#[case] source: &str, #[case] line: usize) {
-        let ast = parse(source).unwrap();
-        assert_eq!(ast.line(ast.body().id()), line);
-    }
-
-    #[test]
-    fn records_separate_lines_for_operator_and_operands() {
-        let ast = parse("1\n+\n2").unwrap();
-        let ExprKind::Binary(binary) = ast.body().kind() else {
-            panic!("expected a binary expression");
-        };
-
-        assert_eq!(ast.line(binary.left.id()), 1);
-        assert_eq!(ast.line(ast.body().id()), 2);
-        assert_eq!(ast.line(binary.right.id()), 3);
-    }
-
-    #[rstest]
-    #[case::number("42", literal(42.0))]
-    #[case::decimal("42.5", literal(42.5))]
-    #[case::nil("nil", literal(Value::nil))]
-    #[case::true_boolean("true", literal(true))]
-    #[case::false_boolean("false", literal(false))]
-    #[case::string("\"lox\"", literal(intern_str("lox")))]
-    #[case::empty_string("\"\"", literal(intern_str("")))]
-    fn parse_literal(#[case] source: &str, #[case] expected: Expr) {
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::minus("-42", Expr::new_unary(Op::Neg, literal(42.0)))]
-    #[case::nil("!nil", Expr::new_unary(Op::Not, literal(Value::nil)))]
-    #[case::true_boolean("!true", Expr::new_unary(Op::Not, literal(true)))]
-    #[case::false_boolean("!false", Expr::new_unary(Op::Not, literal(false)))]
-    #[case::grouped("!(true)", Expr::new_unary(Op::Not, Expr::new_grouping(literal(true))))]
-    #[case::nested(
-        "!!true",
-        Expr::new_unary(Op::Not, Expr::new_unary(Op::Not, literal(true)))
-    )]
-    #[case::mixed(
-        "!true == false",
-        Expr::new_binary(Op::Eq, Expr::new_unary(Op::Not, literal(true)), literal(false))
-    )]
-    #[case::grouped_mixed(
-        "!(true == false)",
-        Expr::new_unary(
-            Op::Not,
-            Expr::new_grouping(Expr::new_binary(Op::Eq, literal(true), literal(false)))
-        )
-    )]
-    fn parse_unary(#[case] source: &str, #[case] expected: Expr) {
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::before_add("-8 + 2", Op::Add)]
-    #[case::before_sub("-8 - 2", Op::Sub)]
-    #[case::before_mul("-8 * 2", Op::Mul)]
-    #[case::before_div("-8 / 2", Op::Div)]
-    fn parse_unary_operator_precedence(#[case] source: &str, #[case] op: Op) {
-        let expected = Expr::new_binary(op, Expr::new_unary(Op::Neg, literal(8.0)), literal(2.0));
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::add("8 + 2", Op::Add)]
-    #[case::sub("8 - 2", Op::Sub)]
-    #[case::mul("8 * 2", Op::Mul)]
-    #[case::div("8 / 2", Op::Div)]
-    #[case::equal("8 == 2", Op::Eq)]
-    #[case::not_equal("8 != 2", Op::Ne)]
-    #[case::greater("8 > 2", Op::Gt)]
-    #[case::greater_equal("8 >= 2", Op::Ge)]
-    #[case::less("8 < 2", Op::Lt)]
-    #[case::less_equal("8 <= 2", Op::Le)]
-    fn parse_binary_operation(#[case] source: &str, #[case] op: Op) {
-        let expected = Expr::new_binary(op, literal(8.0), literal(2.0));
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::mul_before_add("1 + 2 * 3", Op::Mul, Op::Add)]
-    #[case::div_before_add("1 + 2 / 3", Op::Div, Op::Add)]
-    #[case::mul_before_sub("1 - 2 * 3", Op::Mul, Op::Sub)]
-    #[case::div_before_sub("1 - 2 / 3", Op::Div, Op::Sub)]
-    #[case::add_before_less("1 < 2 + 3", Op::Add, Op::Lt)]
-    #[case::sub_before_greater("1 > 2 - 3", Op::Sub, Op::Gt)]
-    #[case::less_before_equal("1 == 2 < 3", Op::Lt, Op::Eq)]
-    #[case::greater_before_equal("1 == 2 > 3", Op::Gt, Op::Eq)]
-    fn parse_operator_precedence(
-        #[case] source: &str,
-        #[case] higher_prec: Op,
-        #[case] lower_prec: Op,
-    ) {
-        let right = Expr::new_binary(higher_prec, literal(2.0), literal(3.0));
-        let expected = Expr::new_binary(lower_prec, literal(1.0), right);
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::add("8 + 4 + 2", Op::Add, Op::Add)]
-    #[case::sub("8 - 4 - 2", Op::Sub, Op::Sub)]
-    #[case::mul("8 * 4 * 2", Op::Mul, Op::Mul)]
-    #[case::div("8 / 4 / 2", Op::Div, Op::Div)]
-    #[case::add_then_sub("8 + 4 - 2", Op::Add, Op::Sub)]
-    #[case::sub_then_add("8 - 4 + 2", Op::Sub, Op::Add)]
-    #[case::mul_then_div("8 * 4 / 2", Op::Mul, Op::Div)]
-    #[case::div_then_mul("8 / 4 * 2", Op::Div, Op::Mul)]
-    #[case::equal("8 == 4 == 2", Op::Eq, Op::Eq)]
-    #[case::less("8 < 4 < 2", Op::Lt, Op::Lt)]
-    #[case::greater("8 > 4 > 2", Op::Gt, Op::Gt)]
-    #[case::less_then_greater("8 < 4 > 2", Op::Lt, Op::Gt)]
-    #[case::comparison_before_equal("8 < 4 == 2", Op::Lt, Op::Eq)]
-    #[case::add_before_comparison("8 + 4 < 2", Op::Add, Op::Lt)]
-    fn parse_operator_associativity(
-        #[case] source: &str,
-        #[case] first_op: Op,
-        #[case] second_op: Op,
-    ) {
-        let left = Expr::new_binary(first_op, literal(8.0), literal(4.0));
-        let expected = Expr::new_binary(second_op, left, literal(2.0));
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::single_number("(8)", Expr::new_grouping(literal(8.0)))]
-    #[case::nested_group("((8))", Expr::new_grouping(Expr::new_grouping(literal(8.0))))]
-    #[case::precedence(
-        "(8 + 4) * 2",
-        Expr::new_binary(
-            Op::Mul,
-            Expr::new_grouping(Expr::new_binary(Op::Add, literal(8.0), literal(4.0))),
-            literal(2.0)
-        )
-    )]
-    #[case::associativity(
-        "8 - (4 - 2)",
-        Expr::new_binary(
-            Op::Sub,
-            literal(8.0),
-            Expr::new_grouping(Expr::new_binary(Op::Sub, literal(4.0), literal(2.0)))
-        )
-    )]
-    #[case::unary(
-        "-(8 + 4)",
-        Expr::new_unary(
-            Op::Neg,
-            Expr::new_grouping(Expr::new_binary(Op::Add, literal(8.0), literal(4.0)))
-        )
-    )]
-    fn parse_grouped_expression(#[case] source: &str, #[case] expected: Expr) {
-        let ast = Parser::new(source).parse().unwrap();
-        assert_eq!(ast.into_expr(), expected);
-    }
-
-    #[rstest]
-    #[case::empty_source("", 1, "expected expression, found end of input")]
-    #[case::missing_operand("42 +\n\n", 3, "expected expression, found end of input")]
-    #[case::missing_paren("(\n42", 2, "expected ), found end of input")]
-    #[case::trailing_comment("(42\n// comment\n", 3, "expected ), found end of input")]
-    #[case::wrong_token("(42;", 1, "expected ), found ;")]
-    #[case::scanner_error("\n@", 2, "unexpected character '@'")]
-    #[case::lookahead_error("42\n@", 2, "unexpected character '@'")]
-    fn parse_reports_located_errors(#[case] source: &str, #[case] line: usize, #[case] msg: &str) {
-        let err = Parser::new(source).parse().unwrap_err();
-        assert_located::<StringError>(err, line, msg);
-    }
-
-    #[rstest]
     #[case::minus("-", TokenKind::MINUS, Op::Neg, Precedence::UNARY)]
     #[case::bang("!", TokenKind::BANG, Op::Not, Precedence::UNARY)]
     fn token_prefix_rule_returns_op_and_precedence(
@@ -542,6 +410,202 @@ mod tests {
                 prec: precedence,
             })
         );
+    }
+
+    // TODO: Once the parser supports synchronization, test missing expressions,
+    // missing semicolons at EOF and between statements, and scanner errors
+    // after a valid statement.
+    #[rstest]
+    #[case::missing_operand("42 +\n\n", 3, "expected expression, found end of input")]
+    #[case::missing_paren("(\n42", 2, "expected ), found end of input")]
+    #[case::trailing_comment("(42\n// comment\n", 3, "expected ), found end of input")]
+    #[case::wrong_token("(42;", 1, "expected ), found ;")]
+    #[case::lookahead_error("42\n@", 2, "unexpected character '@'")]
+    fn expr_reports_located_errors(#[case] source: &str, #[case] line: usize, #[case] msg: &str) {
+        let err = Parser::new(source).expr(0).unwrap_err();
+        assert_located::<StringError>(err, line, msg);
+    }
+
+    #[test]
+    fn program_propagates_scanner_error() {
+        let err = Parser::new("\n@").program().unwrap_err();
+        assert_located::<StringError>(err, 2, "unexpected character '@'");
+    }
+
+    #[rstest]
+    #[case::number("\n42", 2)]
+    #[case::nil("\nnil", 2)]
+    #[case::boolean("\ntrue", 2)]
+    #[case::string("\n\"lox\"", 2)]
+    #[case::multiline_string("\"a\nb\"", 2)]
+    #[case::grouping("\n(\n42\n)", 2)]
+    #[case::unary("\n-\n42", 2)]
+    fn records_expression_line(#[case] source: &str, #[case] line: usize) {
+        let mut parser = Parser::new(source);
+        let expr = parser.expr(0).unwrap();
+
+        assert_eq!(parser.lines[&expr.id()], line);
+    }
+
+    #[test]
+    fn records_separate_lines_for_operator_and_operands() {
+        let mut parser = Parser::new("1\n+\n2");
+        let expr = parser.expr(0).unwrap();
+        let (id, binary) = expr.expect_binary();
+
+        assert_eq!(parser.lines[&binary.left.id()], 1);
+        assert_eq!(parser.lines[&id], 2);
+        assert_eq!(parser.lines[&binary.right.id()], 3);
+    }
+
+    #[rstest]
+    #[case::number("42", literal(42.0))]
+    #[case::decimal("42.5", literal(42.5))]
+    #[case::nil("nil", literal(Value::nil))]
+    #[case::true_boolean("true", literal(true))]
+    #[case::false_boolean("false", literal(false))]
+    #[case::string("\"lox\"", literal(intern_str("lox")))]
+    #[case::empty_string("\"\"", literal(intern_str("")))]
+    fn parse_literal(#[case] source: &str, #[case] expected: Expr) {
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::minus("-42", Expr::new_unary(Op::Neg, literal(42.0)))]
+    #[case::nil("!nil", Expr::new_unary(Op::Not, literal(Value::nil)))]
+    #[case::true_boolean("!true", Expr::new_unary(Op::Not, literal(true)))]
+    #[case::false_boolean("!false", Expr::new_unary(Op::Not, literal(false)))]
+    #[case::grouped("!(true)", Expr::new_unary(Op::Not, Expr::new_grouping(literal(true))))]
+    #[case::nested(
+        "!!true",
+        Expr::new_unary(Op::Not, Expr::new_unary(Op::Not, literal(true)))
+    )]
+    #[case::mixed(
+        "!true == false",
+        Expr::new_binary(Op::Eq, Expr::new_unary(Op::Not, literal(true)), literal(false))
+    )]
+    #[case::grouped_mixed(
+        "!(true == false)",
+        Expr::new_unary(
+            Op::Not,
+            Expr::new_grouping(Expr::new_binary(Op::Eq, literal(true), literal(false)))
+        )
+    )]
+    fn parse_unary(#[case] source: &str, #[case] expected: Expr) {
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::before_add("-8 + 2", Op::Add)]
+    #[case::before_sub("-8 - 2", Op::Sub)]
+    #[case::before_mul("-8 * 2", Op::Mul)]
+    #[case::before_div("-8 / 2", Op::Div)]
+    fn parse_unary_operator_precedence(#[case] source: &str, #[case] op: Op) {
+        let expected = Expr::new_binary(op, Expr::new_unary(Op::Neg, literal(8.0)), literal(2.0));
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::add("8 + 2", Op::Add)]
+    #[case::sub("8 - 2", Op::Sub)]
+    #[case::mul("8 * 2", Op::Mul)]
+    #[case::div("8 / 2", Op::Div)]
+    #[case::equal("8 == 2", Op::Eq)]
+    #[case::not_equal("8 != 2", Op::Ne)]
+    #[case::greater("8 > 2", Op::Gt)]
+    #[case::greater_equal("8 >= 2", Op::Ge)]
+    #[case::less("8 < 2", Op::Lt)]
+    #[case::less_equal("8 <= 2", Op::Le)]
+    fn parse_binary_operation(#[case] source: &str, #[case] op: Op) {
+        let expected = Expr::new_binary(op, literal(8.0), literal(2.0));
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::mul_before_add("1 + 2 * 3", Op::Mul, Op::Add)]
+    #[case::div_before_add("1 + 2 / 3", Op::Div, Op::Add)]
+    #[case::mul_before_sub("1 - 2 * 3", Op::Mul, Op::Sub)]
+    #[case::div_before_sub("1 - 2 / 3", Op::Div, Op::Sub)]
+    #[case::add_before_less("1 < 2 + 3", Op::Add, Op::Lt)]
+    #[case::sub_before_greater("1 > 2 - 3", Op::Sub, Op::Gt)]
+    #[case::less_before_equal("1 == 2 < 3", Op::Lt, Op::Eq)]
+    #[case::greater_before_equal("1 == 2 > 3", Op::Gt, Op::Eq)]
+    fn parse_operator_precedence(
+        #[case] source: &str,
+        #[case] higher_prec: Op,
+        #[case] lower_prec: Op,
+    ) {
+        let right = Expr::new_binary(higher_prec, literal(2.0), literal(3.0));
+        let expected = Expr::new_binary(lower_prec, literal(1.0), right);
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::add("8 + 4 + 2", Op::Add, Op::Add)]
+    #[case::sub("8 - 4 - 2", Op::Sub, Op::Sub)]
+    #[case::mul("8 * 4 * 2", Op::Mul, Op::Mul)]
+    #[case::div("8 / 4 / 2", Op::Div, Op::Div)]
+    #[case::add_then_sub("8 + 4 - 2", Op::Add, Op::Sub)]
+    #[case::sub_then_add("8 - 4 + 2", Op::Sub, Op::Add)]
+    #[case::mul_then_div("8 * 4 / 2", Op::Mul, Op::Div)]
+    #[case::div_then_mul("8 / 4 * 2", Op::Div, Op::Mul)]
+    #[case::equal("8 == 4 == 2", Op::Eq, Op::Eq)]
+    #[case::less("8 < 4 < 2", Op::Lt, Op::Lt)]
+    #[case::greater("8 > 4 > 2", Op::Gt, Op::Gt)]
+    #[case::less_then_greater("8 < 4 > 2", Op::Lt, Op::Gt)]
+    #[case::comparison_before_equal("8 < 4 == 2", Op::Lt, Op::Eq)]
+    #[case::add_before_comparison("8 + 4 < 2", Op::Add, Op::Lt)]
+    fn parse_operator_associativity(
+        #[case] source: &str,
+        #[case] first_op: Op,
+        #[case] second_op: Op,
+    ) {
+        let left = Expr::new_binary(first_op, literal(8.0), literal(4.0));
+        let expected = Expr::new_binary(second_op, left, literal(2.0));
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::single_number("(8)", Expr::new_grouping(literal(8.0)))]
+    #[case::nested_group("((8))", Expr::new_grouping(Expr::new_grouping(literal(8.0))))]
+    #[case::precedence(
+        "(8 + 4) * 2",
+        Expr::new_binary(
+            Op::Mul,
+            Expr::new_grouping(Expr::new_binary(Op::Add, literal(8.0), literal(4.0))),
+            literal(2.0)
+        )
+    )]
+    #[case::associativity(
+        "8 - (4 - 2)",
+        Expr::new_binary(
+            Op::Sub,
+            literal(8.0),
+            Expr::new_grouping(Expr::new_binary(Op::Sub, literal(4.0), literal(2.0)))
+        )
+    )]
+    #[case::unary(
+        "-(8 + 4)",
+        Expr::new_unary(
+            Op::Neg,
+            Expr::new_grouping(Expr::new_binary(Op::Add, literal(8.0), literal(4.0)))
+        )
+    )]
+    fn parse_grouped_expression(#[case] source: &str, #[case] expected: Expr) {
+        let expr = Parser::new(source).expr(0).unwrap();
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn parse_empty_program() {
+        let ast = Parser::new("").program().unwrap();
+        assert!(ast.body().is_empty());
     }
 
     #[test]
@@ -668,5 +732,43 @@ mod tests {
         assert_located::<StringError>(err, 2, "unexpected character '@'");
         let token = parser.next().unwrap().unwrap();
         assert_eq!(token, Token::new("+", TokenKind::PLUS, 2));
+    }
+
+    #[test]
+    fn parse_print_stmt() {
+        let mut parser = Parser::new("print\n42;");
+        let keyword = parser.consume(TokenKind::PRINT).unwrap();
+        let stmt = parser.print_stmt(keyword).unwrap();
+        let (id, expr) = stmt.expect_print();
+
+        assert_eq!(expr, &literal(42.0));
+        assert_eq!(parser.lines[&id], 1);
+        assert_eq!(parser.lines[&expr.id()], 2);
+    }
+
+    #[test]
+    fn parse_expr_stmt() {
+        let mut parser = Parser::new("42\n;");
+        let stmt = parser.expr_stmt().unwrap();
+        let (id, expr) = stmt.expect_expr();
+
+        assert_eq!(expr, &literal(42.0));
+        assert_eq!(parser.lines[&id], 2);
+        assert_eq!(parser.lines[&expr.id()], 1);
+    }
+
+    #[test]
+    fn parse_multiple_stmts() {
+        let ast = Parser::new("print 1; 2; print 3;").program().unwrap();
+        let body = ast.body();
+        assert_eq!(body.len(), 3);
+
+        let (_, first) = body[0].expect_print();
+        let (_, second) = body[1].expect_expr();
+        let (_, third) = body[2].expect_print();
+
+        assert_eq!(first, &literal(1.0));
+        assert_eq!(second, &literal(2.0));
+        assert_eq!(third, &literal(3.0));
     }
 }

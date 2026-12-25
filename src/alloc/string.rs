@@ -1,3 +1,11 @@
+//! Use [`intern_str`] for string literals and
+//! [`Heap::alloc_str`](super::heap::Heap::alloc_str) for strings created at
+//! runtime. Both return a [`Str`]. Two handles compare equal if their contents
+//! match, regardless of how they were created.
+//!
+//! A heap-allocated string and any slices borrowed from it must only be used while
+//! its heap is alive.
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Display;

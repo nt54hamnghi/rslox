@@ -156,6 +156,7 @@ impl Chunk {
             OpCode::OP_NIL
             | OpCode::OP_TRUE
             | OpCode::OP_FALSE
+            | OpCode::OP_POP
             | OpCode::OP_EQ
             | OpCode::OP_GT
             | OpCode::OP_LT
@@ -168,6 +169,7 @@ impl Chunk {
             | OpCode::OP_DIV
             | OpCode::OP_NOT
             | OpCode::OP_NEG
+            | OpCode::OP_PRINT
             | OpCode::OP_RET => {
                 println!("{opcode}");
             }
@@ -213,6 +215,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
             OpCode::OP_NIL
             | OpCode::OP_TRUE
             | OpCode::OP_FALSE
+            | OpCode::OP_POP
             | OpCode::OP_EQ
             | OpCode::OP_GT
             | OpCode::OP_LT
@@ -225,6 +228,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
             | OpCode::OP_DIV
             | OpCode::OP_NOT
             | OpCode::OP_NEG
+            | OpCode::OP_PRINT
             | OpCode::OP_RET => {
                 self.offset = offset + 1;
                 Some((offset, opcode))
@@ -454,6 +458,7 @@ mod tests {
     #[case(OpCode::OP_NIL)]
     #[case(OpCode::OP_TRUE)]
     #[case(OpCode::OP_FALSE)]
+    #[case(OpCode::OP_POP)]
     #[case(OpCode::OP_EQ)]
     #[case(OpCode::OP_GT)]
     #[case(OpCode::OP_LT)]

@@ -3,6 +3,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::expr::Expr;
+use crate::ast::stmt::Stmt;
 
 pub mod expr;
 pub mod stmt;
@@ -27,27 +28,22 @@ impl Deref for NodeId {
 
 #[derive(Debug)]
 pub struct Ast {
-    body: Expr,
+    body: Vec<Stmt>,
     lines: SourceLines,
 }
 
 impl Ast {
-    pub fn new(expr: Expr, lines: SourceLines) -> Self {
-        Self { body: expr, lines }
+    pub fn new(body: Vec<Stmt>, lines: SourceLines) -> Self {
+        Self { body, lines }
+    }
+
+    pub fn body(&self) -> &[Stmt] {
+        self.body.as_slice()
     }
 
     /// Returns the source line associated with the given node ID.
     pub fn line(&self, id: NodeId) -> usize {
         self.lines.get(&id).copied().unwrap()
-    }
-
-    pub fn body(&self) -> &Expr {
-        &self.body
-    }
-
-    #[cfg(test)]
-    pub fn into_expr(self) -> Expr {
-        self.body
     }
 }
 
