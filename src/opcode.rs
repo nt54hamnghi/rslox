@@ -13,6 +13,7 @@ pub enum OpCode {
     OP_TRUE,
     OP_FALSE,
     OP_POP,
+    OP_DEF_GLOBAL,
     OP_EQ,
     OP_NE,
     OP_GT,

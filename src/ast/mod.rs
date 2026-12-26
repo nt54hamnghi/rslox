@@ -41,6 +41,10 @@ impl Ast {
         self.body.as_slice()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.body.is_empty()
+    }
+
     /// Returns the source line associated with the given node ID.
     pub fn line(&self, id: NodeId) -> usize {
         self.lines.get(&id).copied().unwrap()

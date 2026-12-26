@@ -4,6 +4,7 @@ use crate::ast::stmt::Stmt;
 use crate::ast::{Ast, SourceLines};
 use crate::errors::{ErrorGroup, located};
 use crate::scanner::Scanner;
+use crate::token::TokenKind::SEMICOLON;
 use crate::token::{Token, TokenKind};
 use crate::value::Value;
 
@@ -93,10 +94,24 @@ impl<'src> Parser<'src> {
         } else if let Some(token) = self.next_match(TokenKind::FUN) {
             todo!()
         } else if let Some(token) = self.next_match(TokenKind::VAR) {
-            todo!()
+            self.var_decl(token?)
         } else {
             self.stmt()
         }
+    }
+
+    // varDecl ::= "var" IDENTIFIER ( "=" expression )? ";" ;
+    fn var_decl(&mut self, token: Token) -> color_eyre::Result<Stmt> {
+        let ident = self.consume(TokenKind::IDENTIFIER)?;
+        let name = alloc::intern_str(ident.lexeme());
+        let init = self
+            .next_match(TokenKind::EQUAL)
+            .transpose()?
+            .map(|_| self.expr(0))
+            .transpose()?;
+        self.consume(SEMICOLON)?;
+        let stmt = self.record_stmt(Stmt::new_var(name, init), token.line());
+        Ok(stmt)
     }
 
     // statement ::= exprStmt
@@ -655,12 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_empty_program() {
-        let ast = Parser::new("").program().unwrap();
-        assert!(ast.body().is_empty());
-    }
-
-    #[test]
     fn next_consumes_token() {
         let mut parser = Parser::new("\n+");
         let plus = Token::new("+", TokenKind::PLUS, 2);
@@ -810,32 +819,76 @@ mod tests {
     }
 
     #[test]
-    fn parse_multiple_stmts() {
-        let ast = Parser::new("print 1; 2; print 3;").program().unwrap();
-        let body = ast.body();
-        assert_eq!(body.len(), 3);
+    fn parse_var_decl_without_initializer() {
+        let mut parser = Parser::new("var x;");
 
-        let (_, first) = body[0].expect_print();
-        let (_, second) = body[1].expect_expr();
-        let (_, third) = body[2].expect_print();
+        let var = parser.consume(TokenKind::VAR).unwrap();
+        let stmt = parser.var_decl(var).unwrap();
+        let (_, var) = stmt.expect_var();
 
-        assert_eq!(first, &literal(1.0));
-        assert_eq!(second, &literal(2.0));
-        assert_eq!(third, &literal(3.0));
+        assert_eq!(var.name, intern_str("x"));
+        assert!(var.init.is_none());
+    }
+
+    #[test]
+    fn parse_var_decl_with_initializer() {
+        let mut parser = Parser::new("var\nanswer =\n42;");
+
+        let var = parser.consume(TokenKind::VAR).unwrap();
+        let stmt = parser.var_decl(var).unwrap();
+
+        let (id, var) = stmt.expect_var();
+        let init = var.init.as_ref().unwrap();
+
+        assert_eq!(var.name, intern_str("answer"));
+        assert_eq!(init, &literal(42.0));
+        assert_eq!(parser.lines[&id], 1);
+        assert_eq!(parser.lines[&init.id()], 3);
     }
 
     #[rstest]
     #[case::missing_expr("print", "expected expression, found end of input")]
     #[case::missing_semicolon("print 42", "expected ;, found end of input")]
     #[case::missing_semicolon_between_stmts("42 print 1;", "expected ;, found print")]
-    fn stmt_reports_missing_syntax(#[case] source: &str, #[case] msg: &str) {
-        let err = Parser::new(source).stmt().unwrap_err();
+    #[case::missing_identifier("var = 42;", "expected identifier, found =")]
+    #[case::missing_initializer("var x = ;", "unexpected token ;")]
+    #[case::missing_var_semicolon("var x = 42", "expected ;, found end of input")]
+    fn reports_syntax_errors(#[case] source: &str, #[case] msg: &str) {
+        let err = Parser::new(source).decl().unwrap_err();
         assert_located::<StringError>(err, 1, msg);
     }
 
     #[test]
-    fn sync_collects_scanner_errors() {
-        let mut parser = Parser::new("* @\n#;");
+    fn sync_consumes_through_first_semicolon() {
+        let mut parser = Parser::new("* 42; 1;");
+        let errors = parser.sync();
+
+        assert!(errors.is_empty());
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token, Token::new("1", TokenKind::NUMBER, 1));
+    }
+
+    #[rstest]
+    #[case::class("* 42 class", TokenKind::CLASS)]
+    #[case::fun("* 42 fun", TokenKind::FUN)]
+    #[case::var("* 42 var", TokenKind::VAR)]
+    #[case::for_loop("* 42 for", TokenKind::FOR)]
+    #[case::if_stmt("* 42 if", TokenKind::IF)]
+    #[case::while_loop("* 42 while", TokenKind::WHILE)]
+    #[case::print("* 42 print", TokenKind::PRINT)]
+    #[case::return_stmt("* 42 return", TokenKind::RETURN)]
+    fn sync_stops_before_keyword(#[case] source: &str, #[case] expected: TokenKind) {
+        let mut parser = Parser::new(source);
+        let errors = parser.sync();
+
+        assert!(errors.is_empty());
+        let token = parser.next().unwrap().unwrap();
+        assert_eq!(token.kind(), expected);
+    }
+
+    #[test]
+    fn sync_collects_scanner_errors_in_source_order() {
+        let mut parser = Parser::new("@ 42\n#;");
         let mut errors = parser.sync().into_iter();
 
         assert_located::<StringError>(errors.next().unwrap(), 1, "unexpected character '@'");
@@ -844,34 +897,71 @@ mod tests {
     }
 
     #[test]
-    fn program_reports_scanner_error_after_valid_stmt() {
-        let err = Parser::new("print 42;\n@").program().unwrap_err();
-        let expected = located!("unexpected character '@'", 2usize);
+    fn sync_stops_at_eof_without_semicolon() {
+        let mut parser = Parser::new("* 42");
+        let errors = parser.sync();
+
+        assert!(errors.is_empty());
+        assert!(parser.next().is_none());
+    }
+
+    #[test]
+    fn parse_empty_program() {
+        let ast = Parser::new("").program().unwrap();
+        assert!(ast.body().is_empty());
+    }
+
+    #[test]
+    fn program_preserves_declaration_and_statement_order() {
+        let ast = Parser::new("var x; 42; var y;").program().unwrap();
+        let body = ast.body();
+        assert_eq!(body.len(), 3);
+
+        let (_, first) = body[0].expect_var();
+        assert_eq!(first.name, intern_str("x"));
+
+        let (_, second) = body[1].expect_expr();
+        assert_eq!(second, &literal(42.0));
+
+        let (_, third) = body[2].expect_var();
+        assert_eq!(third.name, intern_str("y"));
+    }
+
+    #[rstest]
+    #[case::at_start("@", 1)]
+    #[case::after_valid_stmt("42;\n@", 2)]
+    fn program_reports_scanner_errors(#[case] source: &str, #[case] line: usize) {
+        let err = Parser::new(source).program().unwrap_err();
+        let expected = located!("unexpected character '@'", line);
 
         assert_eq!(err.to_string(), expected.to_string());
     }
 
-    #[rstest]
-    #[case::semicolon("print ;\n1 + * 2;", "unexpected token ;", ";")]
-    #[case::print_keyword("print 1 print\n*;", "expected ;, found print", "print")]
-    fn program_recovers_at_stmt_boundary(
-        #[case] source: &str,
-        #[case] msg: &str,
-        #[case] site: &str,
-    ) {
-        let err = Parser::new(source).program().unwrap_err();
-        let first = located!(msg, 1usize).at(site);
+    #[test]
+    fn program_recovers_from_syntax_errors() {
+        let err = Parser::new("var x = ;\n1 + * 2;").program().unwrap_err();
+        let first = located!("unexpected token ;", 1usize).at(";");
         let second = located!("unexpected token *", 2usize).at("*");
 
         assert_eq!(err.to_string(), format!("{first}\n{second}"));
     }
 
     #[test]
+    fn program_reports_scanner_errors_during_sync() {
+        let err = Parser::new("* @;").program().unwrap_err();
+        let first = located!("unexpected token *", 1usize).at("*");
+        let second = located!("unexpected character '@'", 1usize);
+
+        assert_eq!(err.to_string(), format!("{first}\n{second}"));
+    }
+
+    #[test]
     fn program_reports_errors_in_source_order() {
-        let err = Parser::new("@;\n42;\nprint * #;").program().unwrap_err();
+        let source = "@;\n42;\nvar x = ;\nvar y;\n#;";
+        let err = Parser::new(source).program().unwrap_err();
         let first = located!("unexpected character '@'", 1usize);
-        let second = located!("unexpected token *", 3usize).at("*");
-        let third = located!("unexpected character '#'", 3usize);
+        let second = located!("unexpected token ;", 3usize).at(";");
+        let third = located!("unexpected character '#'", 5usize);
 
         assert_eq!(err.to_string(), format!("{first}\n{second}\n{third}"));
     }

@@ -1,3 +1,4 @@
+use crate::alloc::string::Str;
 use crate::opcode::OpCode;
 use crate::value::Value;
 
@@ -10,31 +11,26 @@ struct LineStart {
     line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Chunk {
     code: Vec<u8>,
     consts: Vec<Value>,
+    idents: Vec<Str>,
     lines: Vec<LineStart>,
-}
-
-impl Default for Chunk {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Chunk {
     /// Creates an empty chunk with no instructions or constants.
     pub fn new() -> Chunk {
-        Self {
-            code: Vec::new(),
-            consts: Vec::new(),
-            lines: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn code(&self) -> &[u8] {
         &self.code
+    }
+
+    pub fn globals(&self) -> &[Str] {
+        &self.idents
     }
 
     pub fn values(&self) -> &[Value] {
@@ -72,15 +68,16 @@ impl Chunk {
     ///
     /// Panics if the index into the constant table does not fit in 24 bits.
     pub fn write_constant(&mut self, value: Value, line: usize) {
+        assert!(self.consts.len() < 2usize.pow(24));
+
         let idx = self.add_constant(value);
 
-        if let Ok(b) = u8::try_from(idx) {
+        if let Ok(byte) = u8::try_from(idx) {
             self.write_opcode(OpCode::OP_CONST, line);
-            self.write_byte(b, line);
+            self.write_byte(byte, line);
             return;
         }
 
-        assert!(idx < 2usize.pow(24));
         self.write_opcode(OpCode::OP_CONST_24, line);
         let bytes = idx.to_le_bytes();
         for b in &bytes[0..3] {
@@ -92,6 +89,40 @@ impl Chunk {
     pub fn add_constant(&mut self, value: Value) -> usize {
         self.consts.push(value);
         self.consts.len() - 1
+    }
+
+    /// Writes an `opcode` that refers to a global name
+    ///
+    /// Records `line` as the source line for the entire instruction.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name is new and the chunk already contains
+    /// 256 distinct global names.
+    pub fn write_global(&mut self, opcode: OpCode, name: Str, line: usize) {
+        let idx = self.add_global_name(name);
+        let byte = u8::try_from(idx).unwrap();
+        self.write_opcode(opcode, line);
+        self.write_byte(byte, line);
+    }
+
+    /// Adds a global name and returns its index.
+    ///
+    /// If the name already exists, returns its existing index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name is new and the chunk already contains
+    /// 256 distinct global names.
+    pub fn add_global_name(&mut self, name: Str) -> usize {
+        match self.idents.iter().position(|s| *s == name) {
+            Some(idx) => idx,
+            None => {
+                assert!(self.idents.len() < 2usize.pow(8));
+                self.idents.push(name);
+                self.idents.len() - 1
+            }
+        }
     }
 
     /// Returns the source line associated with the byte at `offset` in the
@@ -142,6 +173,11 @@ impl Chunk {
         }
 
         match opcode {
+            OpCode::OP_DEF_GLOBAL => {
+                let index = self.code[offset + 1] as usize;
+                let name = self.idents[index];
+                println!("{:<18} {index:>4} {name}", opcode.to_string());
+            }
             OpCode::OP_CONST => {
                 let index = self.code[offset + 1] as usize;
                 let value = self.consts[index];
@@ -204,7 +240,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
         };
 
         match opcode {
-            OpCode::OP_CONST => {
+            OpCode::OP_CONST | OpCode::OP_DEF_GLOBAL => {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
@@ -250,6 +286,7 @@ pub fn decode_u24_le(bytes: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alloc::intern_str;
 
     use rstest::rstest;
 
@@ -402,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "assertion failed: idx < 2usize.pow(24)")]
+    #[should_panic(expected = "assertion failed: self.consts.len() < 2usize.pow(24)")]
     fn write_constant_rejects_an_index_larger_than_24_bits() {
         let mut chunk = Chunk::new();
         chunk.consts.resize(0x01_00_00_00, 0.0.into());
@@ -487,5 +524,88 @@ mod tests {
         let (offset, opcode) = items[0];
         assert_eq!(offset, 1);
         assert_eq!(opcode, OpCode::OP_RET);
+    }
+
+    #[test]
+    fn add_global_name_returns_its_index() {
+        let mut chunk = Chunk::new();
+        let x = intern_str("x");
+        let y = intern_str("y");
+
+        assert_eq!(chunk.add_global_name(x), 0);
+        assert_eq!(chunk.add_global_name(y), 1);
+        assert_eq!(chunk.globals(), &[x, y]);
+    }
+
+    #[test]
+    fn add_global_name_reuses_the_existing_index_without_adding_a_duplicate() {
+        let mut chunk = Chunk::new();
+        let x = intern_str("x");
+        let y = intern_str("y");
+        chunk.add_global_name(x);
+        chunk.add_global_name(y);
+
+        assert_eq!(chunk.add_global_name(x), 0);
+        assert_eq!(chunk.globals(), &[x, y]);
+    }
+
+    #[rstest]
+    #[case::first(0)]
+    #[case::last(255)]
+    fn write_global_encodes_the_index(#[case] index: u8) {
+        let mut chunk = Chunk::new();
+        for i in 0..index {
+            chunk.add_global_name(intern_str(format!("x{i}")));
+        }
+        let name = intern_str("answer");
+
+        chunk.write_global(OpCode::OP_DEF_GLOBAL, name, 1);
+
+        assert_eq!(chunk.code(), &[OpCode::OP_DEF_GLOBAL as u8, index]);
+        assert_eq!(chunk.globals()[index as usize], name);
+    }
+
+    #[test]
+    fn write_global_records_the_line_for_both_bytes() {
+        let mut chunk = Chunk::new();
+        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("x"), 42);
+
+        assert_eq!(chunk.get_line(0), 42);
+        assert_eq!(chunk.get_line(1), 42);
+    }
+
+    #[test]
+    fn write_global_reuses_the_existing_index_when_the_table_is_full() {
+        let mut chunk = Chunk::new();
+        for i in 0..256 {
+            chunk.add_global_name(intern_str(format!("x{i}")));
+        }
+
+        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("x42"), 1);
+
+        assert_eq!(chunk.code(), &[OpCode::OP_DEF_GLOBAL as u8, 42]);
+        assert_eq!(chunk.globals().len(), 256);
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion failed: self.idents.len() < 2usize.pow(8)")]
+    fn write_global_rejects_an_index_larger_than_8_bits() {
+        let mut chunk = Chunk::new();
+        for i in 0..256 {
+            chunk.add_global_name(intern_str(format!("x{i}")));
+        }
+
+        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("y"), 1);
+    }
+
+    #[test]
+    fn iterator_skips_the_global_name_operand() {
+        let mut chunk = Chunk::new();
+        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("x"), 1);
+        chunk.write_opcode(OpCode::OP_RET, 2);
+
+        let items: Vec<_> = chunk.iter().collect();
+
+        assert_eq!(items, [(0, OpCode::OP_DEF_GLOBAL), (2, OpCode::OP_RET)]);
     }
 }

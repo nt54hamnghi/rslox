@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use crate::alloc::heap::Heap;
 use crate::alloc::stack::Stack;
+use crate::alloc::string::Str;
 use crate::chunk::{Chunk, decode_u24_le};
 use crate::compiler::compile;
 use crate::errors::{Error, LocationContext, located};
@@ -7,30 +10,33 @@ use crate::opcode::OpCode;
 use crate::parser::parse;
 use crate::value::Value;
 
-pub struct VM<'chunk> {
-    chunk: &'chunk Chunk,
+pub struct VM {
+    chunk: Chunk,
     // instruction pointer to the next instruction to execute
     ip: usize,
     stack: Stack<Value, 1024>,
     heap: Heap,
+    globals: HashMap<Str, Value>,
 }
 
-impl<'chunk> VM<'chunk> {
-    pub fn new(chunk: &'chunk Chunk) -> VM<'chunk> {
+impl VM {
+    pub fn new() -> VM {
         VM {
-            chunk,
+            chunk: Chunk::new(),
             ip: 0,
             stack: Stack::new(),
             heap: Heap::new(),
+            globals: HashMap::new(),
         }
     }
 
-    pub fn interpret(source: &str) -> Result<(), Error> {
-        let mut chunk = Chunk::new();
+    pub fn interpret(&mut self, source: &str) -> Result<(), Error> {
         let ast = parse(source).map_err(Error::Compile)?;
-        compile(&ast, &mut chunk).map_err(Error::Compile)?;
-        let mut vm = VM::new(&chunk);
-        vm.run()
+        if ast.is_empty() {
+            return Ok(());
+        }
+        compile(&ast, &mut self.chunk).map_err(Error::Compile)?;
+        self.run()
     }
 
     /// Returns the byte at the instruction pointer, then advances the pointer.
@@ -40,10 +46,18 @@ impl<'chunk> VM<'chunk> {
         byte
     }
 
+    /// Returns the global name whose index is the byte at the instruction
+    /// pointer, then advances the pointer by one byte.
+    fn read_global(&mut self) -> Str {
+        let idx = self.read_byte() as usize;
+        self.chunk.globals()[idx]
+    }
+
     /// Returns the constant value whose index is the byte at the instruction
     /// pointer, then advances the pointer.
     fn read_constant(&mut self) -> Value {
-        self.chunk.values()[self.read_byte() as usize]
+        let idx = self.read_byte() as usize;
+        self.chunk.values()[idx]
     }
 
     /// Returns the constant value whose index is represented by three bytes
@@ -71,7 +85,7 @@ impl<'chunk> VM<'chunk> {
             }
 
             self.dispatch(opcode).map_err(|e| {
-                self.stack.clear();
+                self.reset();
                 Error::Runtime(e)
             })?;
 
@@ -79,6 +93,12 @@ impl<'chunk> VM<'chunk> {
                 break Ok(());
             }
         }
+    }
+
+    fn reset(&mut self) {
+        self.chunk = Chunk::new();
+        self.stack.clear();
+        self.ip = 0;
     }
 
     fn dispatch(&mut self, opcode: OpCode) -> color_eyre::Result<()> {
@@ -120,6 +140,10 @@ impl<'chunk> VM<'chunk> {
             }
             OpCode::OP_POP => {
                 self.stack.pop().unwrap();
+            }
+            OpCode::OP_DEF_GLOBAL => {
+                let name = self.read_global();
+                self.globals.insert(name, self.stack.pop().unwrap());
             }
             OpCode::OP_EQ => {
                 let (l, r) = self.pop_operands();
@@ -210,6 +234,7 @@ impl<'chunk> VM<'chunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alloc::intern_str;
     use crate::errors::{StringError, assert_located};
     use crate::value::Error as ValueError;
 
@@ -220,11 +245,10 @@ mod tests {
     #[case(1, 0)]
     #[case(2, 255)]
     fn read_byte_advances_position(#[case] position: usize, #[case] expected: u8) {
-        let mut chunk = Chunk::new();
+        let mut vm = VM::new();
         for byte in [42, 0, 255] {
-            chunk.write_byte(byte, 1);
+            vm.chunk.write_byte(byte, 1);
         }
-        let mut vm = VM::new(&chunk);
         vm.ip = position;
 
         assert_eq!(vm.read_byte(), expected);
@@ -235,11 +259,10 @@ mod tests {
     #[case(0, 1.5)]
     #[case(1, -2.0)]
     fn read_constant_returns_value(#[case] index: u8, #[case] expected: f64) {
-        let mut chunk = Chunk::new();
-        chunk.add_constant((1.5).into());
-        chunk.add_constant((-2.0).into());
-        chunk.write_byte(index, 1);
-        let mut vm = VM::new(&chunk);
+        let mut vm = VM::new();
+        vm.chunk.add_constant((1.5).into());
+        vm.chunk.add_constant((-2.0).into());
+        vm.chunk.write_byte(index, 1);
 
         assert_eq!(vm.read_constant(), expected.into());
         assert_eq!(vm.ip, 1);
@@ -249,13 +272,12 @@ mod tests {
     #[case(0, 1.5)]
     #[case(1, -2.0)]
     fn read_constant_24_returns_value(#[case] index: u8, #[case] expected: f64) {
-        let mut chunk = Chunk::new();
-        chunk.add_constant((1.5).into());
-        chunk.add_constant((-2.0).into());
-        chunk.write_byte(index, 1);
-        chunk.write_byte(0, 1);
-        chunk.write_byte(0, 1);
-        let mut vm = VM::new(&chunk);
+        let mut vm = VM::new();
+        vm.chunk.add_constant((1.5).into());
+        vm.chunk.add_constant((-2.0).into());
+        vm.chunk.write_byte(index, 1);
+        vm.chunk.write_byte(0, 1);
+        vm.chunk.write_byte(0, 1);
 
         assert_eq!(vm.read_constant_24(), expected.into());
         assert_eq!(vm.ip, 3);
@@ -266,10 +288,8 @@ mod tests {
     #[case::true_literal(OpCode::OP_TRUE, true.into())]
     #[case::false_literal(OpCode::OP_FALSE, false.into())]
     fn op_literal_pushes_value(#[case] opcode: OpCode, #[case] expected: Value) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
-
-        let mut vm = VM::new(&chunk);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
         vm.run().unwrap();
 
         assert_eq!(vm.stack.as_slice(), &[expected]);
@@ -281,10 +301,9 @@ mod tests {
     #[case(false.into())]
     #[case(42.5.into())]
     fn op_constant_pushes_constant(#[case] value: Value) {
-        let mut chunk = Chunk::new();
-        chunk.write_constant(value, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_constant(value, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.run().unwrap();
 
         assert_eq!(vm.stack.as_slice(), &[value]);
@@ -292,14 +311,13 @@ mod tests {
 
     #[test]
     fn op_constant_24_pushes_constant() {
-        let mut chunk = Chunk::new();
+        let mut vm = VM::new();
         for _ in 0..256 {
-            chunk.add_constant(Value::nil);
+            vm.chunk.add_constant(Value::nil);
         }
 
-        chunk.write_constant(true.into(), 1);
+        vm.chunk.write_constant(true.into(), 1);
 
-        let mut vm = VM::new(&chunk);
         vm.run().unwrap();
 
         assert_eq!(vm.stack.as_slice(), &[Value::from(true)]);
@@ -311,10 +329,9 @@ mod tests {
     #[case::multiply(OpCode::OP_MUL, 16.0)]
     #[case::divide(OpCode::OP_DIV, 4.0)]
     fn op_binary_pushes_result(#[case] opcode: OpCode, #[case] expected: f64) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(8.0.into()).unwrap();
         vm.stack.push(2.0.into()).unwrap();
         vm.run().unwrap();
@@ -339,10 +356,9 @@ mod tests {
         #[case] right: Value,
         #[case] equal: bool,
     ) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(left).unwrap();
         vm.stack.push(right).unwrap();
         vm.run().unwrap();
@@ -374,10 +390,9 @@ mod tests {
         #[case] right: f64,
         #[case] expected: bool,
     ) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(left.into()).unwrap();
         vm.stack.push(right.into()).unwrap();
         vm.run().unwrap();
@@ -393,10 +408,9 @@ mod tests {
     #[case::negative((-1.0).into(), false)]
     #[case::positive(1.0.into(), false)]
     fn op_not_negates_truthiness(#[case] operand: Value, #[case] expected: bool) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_NOT, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(OpCode::OP_NOT, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(operand).unwrap();
         vm.run().unwrap();
 
@@ -408,10 +422,9 @@ mod tests {
     #[case(-8.0, 8.0)]
     #[case(0.0, -0.0)]
     fn op_negate_pushes_result(#[case] operand: f64, #[case] expected: f64) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_NEG, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(OpCode::OP_NEG, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(operand.into()).unwrap();
 
         vm.run().unwrap();
@@ -423,10 +436,9 @@ mod tests {
     #[case(true.into())]
     #[case(false.into())]
     fn op_negate_rejects_non_number(#[case] operand: Value) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_NEG, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(OpCode::OP_NEG, 1);
 
-        let mut vm = VM::new(&chunk);
         // keep a value below the operand to ensure that
         // the stack is actually cleared after an error,
         // rather than merely emptied when the operand is popped.
@@ -443,10 +455,9 @@ mod tests {
 
     #[track_caller]
     fn binary_error(opcode: OpCode, left: Value, right: Value) -> color_eyre::Report {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
 
-        let mut vm = VM::new(&chunk);
         // Leave a value below the operands to check that the error clears the stack.
         vm.stack.push(Value::nil).unwrap();
         vm.stack.push(left).unwrap();
@@ -522,10 +533,9 @@ mod tests {
     #[case::equal("lox", "lox", true)]
     #[case::diff("lox", "rust", false)]
     fn op_equal_compares_strings(#[case] left: &str, #[case] right: &str, #[case] expected: bool) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_EQ, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(OpCode::OP_EQ, 1);
 
-        let mut vm = VM::new(&chunk);
         let left = vm.heap.alloc_str(left.to_string()).into();
         let right = vm.heap.alloc_str(right.to_string()).into();
         vm.stack.push(left).unwrap();
@@ -539,10 +549,9 @@ mod tests {
     #[case::pop(OpCode::OP_POP)]
     #[case::print(OpCode::OP_PRINT)]
     fn pops_the_top_value(#[case] opcode: OpCode) {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(opcode, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(opcode, 1);
 
-        let mut vm = VM::new(&chunk);
         vm.stack.push(1.0.into()).unwrap();
         vm.stack.push(2.0.into()).unwrap();
         vm.run().unwrap();
@@ -552,10 +561,9 @@ mod tests {
 
     #[test]
     fn op_add_concatenates_strings() {
-        let mut chunk = Chunk::new();
-        chunk.write_opcode(OpCode::OP_ADD, 1);
+        let mut vm = VM::new();
+        vm.chunk.write_opcode(OpCode::OP_ADD, 1);
 
-        let mut vm = VM::new(&chunk);
         let left = vm.heap.alloc_str("left".to_string()).into();
         let right = vm.heap.alloc_str("-right".to_string()).into();
         vm.stack.push(left).unwrap();
@@ -566,5 +574,70 @@ mod tests {
             panic!("expected one heap-allocated string on the stack");
         };
         assert_eq!(string.as_str(), "left-right");
+    }
+
+    #[test]
+    fn read_global_returns_the_indexed_name_and_advances_ip() {
+        let mut vm = VM::new();
+        vm.chunk.add_global_name(intern_str("x"));
+        vm.chunk.add_global_name(intern_str("y"));
+        vm.chunk.write_byte(1, 1);
+
+        assert_eq!(vm.read_global(), intern_str("y"));
+        assert_eq!(vm.ip, 1);
+    }
+
+    #[test]
+    fn op_def_global_pops_and_stores_the_top_value() {
+        let mut vm = VM::new();
+        let name = intern_str("answer");
+        vm.chunk.write_global(OpCode::OP_DEF_GLOBAL, name, 1);
+        vm.stack.push(1.0.into()).unwrap();
+        vm.stack.push(42.0.into()).unwrap();
+
+        vm.run().unwrap();
+
+        assert_eq!(vm.globals[&name], Value::number(42.0));
+        assert_eq!(vm.stack.as_slice(), &[1.0.into()]);
+    }
+
+    #[test]
+    fn op_def_global_replaces_an_existing_value() {
+        let mut vm = VM::new();
+        let name = intern_str("x");
+        vm.globals.insert(name, 1.0.into());
+        vm.chunk.write_global(OpCode::OP_DEF_GLOBAL, name, 1);
+        vm.stack.push(2.0.into()).unwrap();
+
+        vm.run().unwrap();
+
+        assert_eq!(vm.globals[&name], Value::number(2.0));
+    }
+
+    #[test]
+    fn globals_persist_across_interpret_calls() {
+        let mut vm = VM::new();
+        vm.interpret("var x = 1;").unwrap();
+        vm.interpret("var y = 2;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(1.0));
+        assert_eq!(vm.globals[&intern_str("y")], Value::number(2.0));
+    }
+
+    #[test]
+    fn interpret_accepts_empty_input() {
+        let mut vm = VM::new();
+        vm.interpret("").unwrap();
+    }
+
+    #[test]
+    fn interpret_runs_the_next_input_after_a_runtime_error() {
+        let mut vm = VM::new();
+        let err = vm.interpret("-true;").unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)));
+
+        vm.interpret("var x = 42;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(42.0));
     }
 }

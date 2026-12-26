@@ -23,6 +23,8 @@ fn main() -> color_eyre::Result<()> {
 }
 
 fn repl() -> color_eyre::Result<()> {
+    let mut vm = VM::new();
+
     let mut stdin = io::stdin().lock();
     let mut buf = String::new();
 
@@ -33,7 +35,7 @@ fn repl() -> color_eyre::Result<()> {
         if stdin.read_line(&mut buf)? == 0 {
             break;
         }
-        if let Err(err) = VM::interpret(buf.trim_end()) {
+        if let Err(err) = vm.interpret(buf.trim_end()) {
             eprintln!("{err}")
         }
         buf.clear();
@@ -44,7 +46,7 @@ fn repl() -> color_eyre::Result<()> {
 
 fn run_file(path: impl AsRef<Path>) -> color_eyre::Result<()> {
     let source = fs::read_to_string(path)?;
-    match VM::interpret(&source) {
+    match VM::new().interpret(&source) {
         Ok(_) => Ok(()),
         Err(err) => {
             eprintln!("{err}");

@@ -1,8 +1,9 @@
+use crate::alloc::string::Str;
 use crate::ast::Ast;
 use crate::ast::expr::{Expr, ExprKind, Op};
 use crate::ast::stmt::{Stmt, StmtKind};
 use crate::chunk::Chunk;
-use crate::opcode::OpCode;
+use crate::opcode::OpCode::{self, OP_DEF_GLOBAL};
 use crate::value::Value;
 
 pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
@@ -32,6 +33,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         match stmt.kind() {
             StmtKind::Print(_) => self.print_stmt(stmt),
             StmtKind::Expr(_) => self.expr_stmt(stmt),
+            StmtKind::Var(_) => self.var_stmt(stmt),
         }
     }
 
@@ -51,9 +53,22 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         Ok(())
     }
 
+    fn var_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+        let (id, var) = stmt.expect_var();
+        let line = self.ast.line(id);
+
+        match &var.init {
+            Some(expr) => self.expr(expr)?,
+            None => self.emit_opcode(OpCode::OP_NIL, line),
+        };
+        self.emit_def_global(var.name, line);
+
+        Ok(())
+    }
+
     fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         match expr.kind() {
-            ExprKind::Literal(_) => self.literal(expr),
+            ExprKind::Literal(_) => Ok(self.literal(expr)),
             ExprKind::Var(_) => todo!(),
             ExprKind::Grouping(_) => self.grouping(expr),
             ExprKind::Unary(_) => self.unary(expr),
@@ -61,11 +76,10 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         }
     }
 
-    fn literal(&mut self, expr: &Expr) -> color_eyre::Result<()> {
+    fn literal(&mut self, expr: &Expr) {
         let (id, value) = expr.expect_literal();
         let line = self.ast.line(id);
         self.emit_constant(*value, line);
-        Ok(())
     }
 
     fn grouping(&mut self, expr: &Expr) -> color_eyre::Result<()> {
@@ -104,6 +118,11 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn emit_constant(&mut self, value: Value, line: usize) {
         debug_assert_ne!(line, 0);
         self.chunk.write_constant(value, line);
+    }
+
+    fn emit_def_global(&mut self, name: Str, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_global(OP_DEF_GLOBAL, name, line);
     }
 }
 
@@ -245,5 +264,54 @@ mod tests {
         assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_POP as u8]);
         assert_eq!(chunk.get_line(0), 1);
         assert_eq!(chunk.get_line(2), 2);
+    }
+
+    #[test]
+    fn compile_var_stmt_without_initializer() {
+        let ast = parse("var x;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.globals(), &[intern_str("x")]);
+        assert_eq!(chunk.code(), &[OP_NIL as u8, OP_DEF_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_var_stmt_with_initializer() {
+        let ast = parse("var answer = 42;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.globals(), &[intern_str("answer")]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_DEF_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_uses_the_correct_global_index_for_each_declaration() {
+        let ast = parse("var x; var y;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        let expected = [
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            0,
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            1,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("x"), intern_str("y")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_preserves_declaration_and_initializer_lines() {
+        let ast = parse("var\nanswer =\n42;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.get_line(0), 3); // 42
+        assert_eq!(chunk.get_line(2), 1); // var
     }
 }

@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Display;
+use std::hash::Hash;
 
 thread_local! {
     static INTERNER: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -117,6 +118,13 @@ impl PartialEq for Str {
 
 impl Eq for Str {}
 
+impl Hash for Str {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let s = self.as_str();
+        s.hash(state);
+    }
+}
+
 impl AsRef<str> for Str {
     fn as_ref(&self) -> &str {
         self.as_str()
@@ -192,5 +200,19 @@ mod tests {
 
         assert_eq!(interned == heap, expected);
         assert_eq!(heap == interned, expected);
+    }
+
+    #[rstest]
+    #[case::empty("")]
+    #[case::ascii("lox")]
+    #[case::utf8("café")]
+    fn equal_strings_hash_identically(#[case] s: &str) {
+        use std::hash::{BuildHasher, RandomState};
+
+        let interned = intern_str(s);
+        let heap = Str::from_heap_parts(s);
+        let hasher = RandomState::new();
+
+        assert_eq!(hasher.hash_one(interned), hasher.hash_one(heap));
     }
 }

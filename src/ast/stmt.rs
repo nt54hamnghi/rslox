@@ -1,3 +1,4 @@
+use crate::alloc::string::Str;
 use crate::ast::NodeId;
 use crate::ast::expr::Expr;
 
@@ -21,6 +22,10 @@ impl Stmt {
 
     pub fn new_expr(expr: Expr) -> Self {
         Self::new(StmtKind::Expr(expr))
+    }
+
+    pub fn new_var(name: Str, init: Option<Expr>) -> Self {
+        Self::new(StmtKind::Var(VarStmt { name, init }))
     }
 
     pub fn id(&self) -> NodeId {
@@ -54,6 +59,18 @@ impl Stmt {
         };
         (self.id, expr)
     }
+
+    /// Returns the node ID and the variable declaration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this statement is not [`StmtKind::Var`].
+    pub fn expect_var(&self) -> (NodeId, &VarStmt) {
+        let StmtKind::Var(stmt) = &self.kind else {
+            panic!();
+        };
+        (self.id, stmt)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -61,4 +78,12 @@ impl Stmt {
 pub enum StmtKind {
     Print(Expr),
     Expr(Expr),
+    Var(VarStmt),
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct VarStmt {
+    pub name: Str,
+    pub init: Option<Expr>,
 }
