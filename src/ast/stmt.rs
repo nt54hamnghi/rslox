@@ -24,8 +24,8 @@ impl Stmt {
         Self::new(StmtKind::Expr(expr))
     }
 
-    pub fn new_var(name: Str, init: Option<Expr>) -> Self {
-        Self::new(StmtKind::Var(VarStmt { name, init }))
+    pub fn new_var_decl(name: Str, init: Option<Expr>) -> Self {
+        Self::new(StmtKind::VarDecl(VarStmt { name, init }))
     }
 
     pub fn id(&self) -> NodeId {
@@ -64,9 +64,9 @@ impl Stmt {
     ///
     /// # Panics
     ///
-    /// Panics if this statement is not [`StmtKind::Var`].
+    /// Panics if this statement is not [`StmtKind::VarDecl`].
     pub fn expect_var(&self) -> (NodeId, &VarStmt) {
-        let StmtKind::Var(stmt) = &self.kind else {
+        let StmtKind::VarDecl(stmt) = &self.kind else {
             panic!();
         };
         (self.id, stmt)
@@ -78,7 +78,7 @@ impl Stmt {
 pub enum StmtKind {
     Print(Expr),
     Expr(Expr),
-    Var(VarStmt),
+    VarDecl(VarStmt),
 }
 
 #[derive(Debug, Clone)]

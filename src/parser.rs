@@ -110,7 +110,7 @@ impl<'src> Parser<'src> {
             .map(|_| self.expr(0))
             .transpose()?;
         self.consume(SEMICOLON)?;
-        let stmt = self.record_stmt(Stmt::new_var(name, init), token.line());
+        let stmt = self.record_stmt(Stmt::new_var_decl(name, init), token.line());
         Ok(stmt)
     }
 
@@ -167,6 +167,7 @@ impl<'src> Parser<'src> {
             TokenKind::STRING => self.string(token),
             TokenKind::NIL => self.nil(token),
             TokenKind::TRUE | TokenKind::FALSE => self.boolean(token),
+            TokenKind::IDENTIFIER => self.var(token),
             TokenKind::LEFT_PAREN => self.grouping(token)?,
             _ if let Some(rule) = token.prefix_rule() => {
                 let expr = self.expr(rule.prec as u8)?;
@@ -218,6 +219,13 @@ impl<'src> Parser<'src> {
         let expr = self.expr(0)?;
         self.consume(TokenKind::RIGHT_PAREN)?;
         Ok(self.record_expr(Expr::new_grouping(expr), token.line()))
+    }
+
+    fn var(&mut self, token: Token) -> Expr {
+        debug_assert_eq!(token.kind(), TokenKind::IDENTIFIER);
+
+        let name = alloc::intern_str(token.lexeme());
+        self.record_expr(Expr::new_var(name), token.line())
     }
 
     fn nil(&mut self, token: Token) -> Expr {
@@ -501,6 +509,7 @@ mod tests {
 
     #[rstest]
     #[case::number("\n42", 2)]
+    #[case::variable("\nanswer", 2)]
     #[case::nil("\nnil", 2)]
     #[case::boolean("\ntrue", 2)]
     #[case::string("\n\"lox\"", 2)]
@@ -830,9 +839,11 @@ mod tests {
         assert!(var.init.is_none());
     }
 
-    #[test]
-    fn parse_var_decl_with_initializer() {
-        let mut parser = Parser::new("var\nanswer =\n42;");
+    #[rstest]
+    #[case::literal("var\nanswer =\n42;", literal(42.0))]
+    #[case::variable("var\nanswer =\nx;", Expr::new_var(intern_str("x")))]
+    fn parse_var_decl_with_initializer(#[case] source: &str, #[case] expected: Expr) {
+        let mut parser = Parser::new(source);
 
         let var = parser.consume(TokenKind::VAR).unwrap();
         let stmt = parser.var_decl(var).unwrap();
@@ -841,7 +852,7 @@ mod tests {
         let init = var.init.as_ref().unwrap();
 
         assert_eq!(var.name, intern_str("answer"));
-        assert_eq!(init, &literal(42.0));
+        assert_eq!(init, &expected);
         assert_eq!(parser.lines[&id], 1);
         assert_eq!(parser.lines[&init.id()], 3);
     }
@@ -964,5 +975,21 @@ mod tests {
         let third = located!("unexpected character '#'", 5usize);
 
         assert_eq!(err.to_string(), format!("{first}\n{second}\n{third}"));
+    }
+
+    #[test]
+    fn parse_variable() {
+        let expr = Parser::new("answer").expr(0).unwrap();
+
+        assert_eq!(expr, Expr::new_var(intern_str("answer")));
+    }
+
+    #[test]
+    fn parse_binary_with_variable_operands() {
+        let expr = Parser::new("x + y").expr(0).unwrap();
+        let x = Expr::new_var(intern_str("x"));
+        let y = Expr::new_var(intern_str("y"));
+
+        assert_eq!(expr, Expr::new_binary(Op::Add, x, y));
     }
 }

@@ -142,7 +142,11 @@ impl VM {
                 self.stack.pop().unwrap();
             }
             OpCode::OP_GET_GLOBAL => {
-                todo!()
+                let name = self.read_global();
+                let Some(value) = self.globals.get(&name) else {
+                    return Err(self.error(format!("undefined variable '{name}'")));
+                };
+                self.stack.push(*value)?;
             }
             OpCode::OP_DEF_GLOBAL => {
                 let name = self.read_global();
@@ -220,8 +224,8 @@ impl VM {
         self.chunk.get_line(self.ip - 1)
     }
 
-    fn error(&mut self, msg: &str) -> color_eyre::Report {
-        located!(msg, self.line()).into()
+    fn error(&mut self, msg: impl Into<String>) -> color_eyre::Report {
+        located!(msg.into(), self.line()).into()
     }
 
     #[cfg(feature = "trace")]
@@ -618,10 +622,70 @@ mod tests {
     }
 
     #[test]
+    fn op_get_global_pushes_the_value() {
+        let mut vm = VM::new();
+        let name = intern_str("answer");
+        vm.globals.insert(name, 42.0.into());
+        vm.chunk.write_global(OpCode::OP_GET_GLOBAL, name, 1);
+
+        vm.run().unwrap();
+
+        assert_eq!(vm.stack.as_slice(), &[Value::number(42.0)]);
+        assert_eq!(vm.globals[&name], Value::number(42.0));
+    }
+
+    #[test]
+    fn op_get_global_reports_undefined_variable() {
+        let mut vm = VM::new();
+        vm.chunk
+            .write_global(OpCode::OP_GET_GLOBAL, intern_str("x"), 3);
+
+        let Error::Runtime(err) = vm.run().unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+        assert_located::<StringError>(err, 3, "undefined variable 'x'");
+    }
+
+    #[test]
+    fn uninitialized_global_defaults_to_nil() {
+        let mut vm = VM::new();
+        vm.interpret("var x; var y = x;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("y")], Value::nil);
+    }
+
+    #[test]
+    fn reads_use_the_latest_global_value() {
+        let mut vm = VM::new();
+        vm.interpret("var x = 1; var x = 2; var y = x;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("y")], Value::number(2.0));
+    }
+
+    #[test]
+    fn new_global_is_undefined_in_its_initializer() {
+        let mut vm = VM::new();
+        let Error::Runtime(err) = vm.interpret("var x = x;").unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+
+        assert_located::<StringError>(err, 1, "undefined variable 'x'");
+        assert!(!vm.globals.contains_key(&intern_str("x")));
+    }
+
+    #[test]
+    fn redeclaration_initializer_reads_the_previous_value() {
+        let mut vm = VM::new();
+        vm.interpret("var x = 1; var x = x + 1;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(2.0));
+    }
+
+    #[test]
     fn globals_persist_across_interpret_calls() {
         let mut vm = VM::new();
         vm.interpret("var x = 1;").unwrap();
-        vm.interpret("var y = 2;").unwrap();
+        vm.interpret("var y = x + 1;").unwrap();
 
         assert_eq!(vm.globals[&intern_str("x")], Value::number(1.0));
         assert_eq!(vm.globals[&intern_str("y")], Value::number(2.0));

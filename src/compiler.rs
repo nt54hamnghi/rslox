@@ -33,7 +33,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         match stmt.kind() {
             StmtKind::Print(_) => self.print_stmt(stmt),
             StmtKind::Expr(_) => self.expr_stmt(stmt),
-            StmtKind::Var(_) => self.var_stmt(stmt),
+            StmtKind::VarDecl(_) => self.var_decl(stmt),
         }
     }
 
@@ -53,7 +53,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         Ok(())
     }
 
-    fn var_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+    fn var_decl(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, var) = stmt.expect_var();
         let line = self.ast.line(id);
 
@@ -69,7 +69,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         match expr.kind() {
             ExprKind::Literal(_) => Ok(self.literal(expr)),
-            ExprKind::Var(_) => todo!(),
+            ExprKind::Var(_) => Ok(self.var(expr)),
             ExprKind::Grouping(_) => self.grouping(expr),
             ExprKind::Unary(_) => self.unary(expr),
             ExprKind::Binary(_) => self.binary(expr),
@@ -80,6 +80,12 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         let (id, value) = expr.expect_literal();
         let line = self.ast.line(id);
         self.emit_constant(*value, line);
+    }
+
+    fn var(&mut self, expr: &Expr) {
+        let (id, name) = expr.expect_var();
+        let line = self.ast.line(id);
+        self.emit_get_global(name, line);
     }
 
     fn grouping(&mut self, expr: &Expr) -> color_eyre::Result<()> {
@@ -340,5 +346,48 @@ mod tests {
         assert_eq!(chunk.code(), &[opcode as u8, 1]);
         assert_eq!(chunk.get_line(0), 42);
         assert_eq!(chunk.get_line(1), 42);
+    }
+
+    #[test]
+    fn compile_variable() {
+        let chunk = Compiler::compile_expr("answer");
+
+        assert_eq!(chunk.globals(), &[intern_str("answer")]);
+        assert_eq!(chunk.code(), &[OP_GET_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_preserves_the_variable_line() {
+        let chunk = Compiler::compile_expr("\nanswer");
+
+        assert_eq!(chunk.get_line(0), 2);
+        assert_eq!(chunk.get_line(1), 2);
+    }
+
+    #[test]
+    fn variable_read_reuses_the_declaration_index() {
+        let ast = parse("var x; x;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        let expected = [
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            0,
+            OP_GET_GLOBAL as u8,
+            0,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("x")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_binary_with_variable_operands() {
+        let chunk = Compiler::compile_expr("x + y");
+
+        let expected = [OP_GET_GLOBAL as u8, 0, OP_GET_GLOBAL as u8, 1, OP_ADD as u8];
+        assert_eq!(chunk.globals(), &[intern_str("x"), intern_str("y")]);
+        assert_eq!(chunk.code(), &expected);
     }
 }

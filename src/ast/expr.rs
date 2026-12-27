@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use crate::alloc::string::Str;
 use crate::ast::NodeId;
 use crate::value::Value;
 
@@ -44,7 +45,7 @@ impl Expr {
         Self::new(ExprKind::Literal(value))
     }
 
-    pub fn new_var(name: String) -> Self {
+    pub fn new_var(name: Str) -> Self {
         Self::new(ExprKind::Var(name))
     }
 
@@ -89,16 +90,16 @@ impl Expr {
         (self.id, value)
     }
 
-    /// Returns the node ID and a reference to the variable name.
+    /// Returns the node ID and the variable name.
     ///
     /// # Panics
     ///
     /// Panics if this expression is not [`ExprKind::Var`].
-    pub fn expect_var(&self) -> (NodeId, &str) {
+    pub fn expect_var(&self) -> (NodeId, Str) {
         let ExprKind::Var(name) = &self.kind else {
             panic!();
         };
-        (self.id, name)
+        (self.id, *name)
     }
 
     /// Returns the node ID and a reference to the grouping expression.
@@ -142,7 +143,7 @@ impl Expr {
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ExprKind {
     Literal(Value),
-    Var(String),
+    Var(Str),
     Grouping(GroupingExpr),
     Unary(UnaryExpr),
     Binary(BinaryExpr),
