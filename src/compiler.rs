@@ -3,7 +3,7 @@ use crate::ast::Ast;
 use crate::ast::expr::{Expr, ExprKind, Op};
 use crate::ast::stmt::{Stmt, StmtKind};
 use crate::chunk::Chunk;
-use crate::opcode::OpCode::{self, OP_DEF_GLOBAL};
+use crate::opcode::OpCode;
 use crate::value::Value;
 
 pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
@@ -122,7 +122,12 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
 
     fn emit_def_global(&mut self, name: Str, line: usize) {
         debug_assert_ne!(line, 0);
-        self.chunk.write_global(OP_DEF_GLOBAL, name, line);
+        self.chunk.write_global(OpCode::OP_DEF_GLOBAL, name, line);
+    }
+
+    fn emit_get_global(&mut self, name: Str, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_global(OpCode::OP_GET_GLOBAL, name, line);
     }
 }
 
@@ -313,5 +318,27 @@ mod tests {
 
         assert_eq!(chunk.get_line(0), 3); // 42
         assert_eq!(chunk.get_line(2), 1); // var
+    }
+
+    #[rstest]
+    #[case::define(OP_DEF_GLOBAL)]
+    #[case::get(OP_GET_GLOBAL)]
+    fn emit_global_uses_the_existing_index_and_source_line(#[case] opcode: OpCode) {
+        let ast = Ast::new(Vec::new(), Default::default());
+        let mut chunk = Chunk::new();
+        chunk.add_global_name(intern_str("x"));
+        chunk.add_global_name(intern_str("y"));
+        let mut compiler = Compiler::new(&ast, &mut chunk);
+
+        let name = intern_str("y");
+        match opcode {
+            OP_DEF_GLOBAL => compiler.emit_def_global(name, 42),
+            OP_GET_GLOBAL => compiler.emit_get_global(name, 42),
+            _ => unreachable!(),
+        }
+
+        assert_eq!(chunk.code(), &[opcode as u8, 1]);
+        assert_eq!(chunk.get_line(0), 42);
+        assert_eq!(chunk.get_line(1), 42);
     }
 }

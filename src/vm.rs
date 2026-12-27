@@ -141,6 +141,9 @@ impl VM {
             OpCode::OP_POP => {
                 self.stack.pop().unwrap();
             }
+            OpCode::OP_GET_GLOBAL => {
+                todo!()
+            }
             OpCode::OP_DEF_GLOBAL => {
                 let name = self.read_global();
                 self.globals.insert(name, self.stack.pop().unwrap());

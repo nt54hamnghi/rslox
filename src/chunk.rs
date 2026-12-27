@@ -1,5 +1,5 @@
 use crate::alloc::string::Str;
-use crate::opcode::OpCode;
+use crate::opcode::OpCode::{self, OP_GET_GLOBAL};
 use crate::value::Value;
 
 #[derive(Debug, Clone, Copy)]
@@ -15,7 +15,7 @@ struct LineStart {
 pub struct Chunk {
     code: Vec<u8>,
     consts: Vec<Value>,
-    idents: Vec<Str>,
+    globals: Vec<Str>,
     lines: Vec<LineStart>,
 }
 
@@ -30,7 +30,7 @@ impl Chunk {
     }
 
     pub fn globals(&self) -> &[Str] {
-        &self.idents
+        &self.globals
     }
 
     pub fn values(&self) -> &[Value] {
@@ -115,12 +115,12 @@ impl Chunk {
     /// Panics if the name is new and the chunk already contains
     /// 256 distinct global names.
     pub fn add_global_name(&mut self, name: Str) -> usize {
-        match self.idents.iter().position(|s| *s == name) {
+        match self.globals.iter().position(|s| *s == name) {
             Some(idx) => idx,
             None => {
-                assert!(self.idents.len() < 2usize.pow(8));
-                self.idents.push(name);
-                self.idents.len() - 1
+                assert!(self.globals.len() < 2usize.pow(8));
+                self.globals.push(name);
+                self.globals.len() - 1
             }
         }
     }
@@ -172,22 +172,26 @@ impl Chunk {
             print!("{:04} ", self.get_line(offset));
         }
 
+        println!("{}", self.format_instruction(offset, opcode));
+    }
+
+    fn format_instruction(&self, offset: usize, opcode: OpCode) -> String {
         match opcode {
-            OpCode::OP_DEF_GLOBAL => {
+            OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL => {
                 let index = self.code[offset + 1] as usize;
-                let name = self.idents[index];
-                println!("{:<18} {index:>4} {name}", opcode.to_string());
+                let name = self.globals[index];
+                format!("{:<18} {index:>4} {name}", opcode.to_string())
             }
             OpCode::OP_CONST => {
                 let index = self.code[offset + 1] as usize;
                 let value = self.consts[index];
-                println!("{:<18} {index:>4} {value:?}", opcode.to_string());
+                format!("{:<18} {index:>4} {value:?}", opcode.to_string())
             }
             OpCode::OP_CONST_24 => {
                 let bytes = &self.code[offset + 1..=offset + 3];
                 let index = decode_u24_le(bytes);
                 let value = self.consts[index];
-                println!("{:<18} {index:>4} {value:?}", opcode.to_string());
+                format!("{:<18} {index:>4} {value:?}", opcode.to_string())
             }
             OpCode::OP_NIL
             | OpCode::OP_TRUE
@@ -206,9 +210,7 @@ impl Chunk {
             | OpCode::OP_NOT
             | OpCode::OP_NEG
             | OpCode::OP_PRINT
-            | OpCode::OP_RET => {
-                println!("{opcode}");
-            }
+            | OpCode::OP_RET => opcode.to_string(),
         }
     }
 }
@@ -240,7 +242,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
         };
 
         match opcode {
-            OpCode::OP_CONST | OpCode::OP_DEF_GLOBAL => {
+            OpCode::OP_CONST | OpCode::OP_DEF_GLOBAL | OP_GET_GLOBAL => {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
@@ -550,25 +552,29 @@ mod tests {
     }
 
     #[rstest]
-    #[case::first(0)]
-    #[case::last(255)]
-    fn write_global_encodes_the_index(#[case] index: u8) {
+    #[case::define_first(OpCode::OP_DEF_GLOBAL, 0)]
+    #[case::define_last(OpCode::OP_DEF_GLOBAL, 255)]
+    #[case::get_first(OpCode::OP_GET_GLOBAL, 0)]
+    #[case::get_last(OpCode::OP_GET_GLOBAL, 255)]
+    fn write_global_encodes_the_index(#[case] opcode: OpCode, #[case] index: u8) {
         let mut chunk = Chunk::new();
         for i in 0..index {
             chunk.add_global_name(intern_str(format!("x{i}")));
         }
         let name = intern_str("answer");
 
-        chunk.write_global(OpCode::OP_DEF_GLOBAL, name, 1);
+        chunk.write_global(opcode, name, 1);
 
-        assert_eq!(chunk.code(), &[OpCode::OP_DEF_GLOBAL as u8, index]);
+        assert_eq!(chunk.code(), &[opcode as u8, index]);
         assert_eq!(chunk.globals()[index as usize], name);
     }
 
-    #[test]
-    fn write_global_records_the_line_for_both_bytes() {
+    #[rstest]
+    #[case::define(OpCode::OP_DEF_GLOBAL)]
+    #[case::get(OpCode::OP_GET_GLOBAL)]
+    fn write_global_records_the_line_for_both_bytes(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
-        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("x"), 42);
+        chunk.write_global(opcode, intern_str("x"), 42);
 
         assert_eq!(chunk.get_line(0), 42);
         assert_eq!(chunk.get_line(1), 42);
@@ -588,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "assertion failed: self.idents.len() < 2usize.pow(8)")]
+    #[should_panic(expected = "assertion failed: self.globals.len() < 2usize.pow(8)")]
     fn write_global_rejects_an_index_larger_than_8_bits() {
         let mut chunk = Chunk::new();
         for i in 0..256 {
@@ -598,14 +604,79 @@ mod tests {
         chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("y"), 1);
     }
 
-    #[test]
-    fn iterator_skips_the_global_name_operand() {
+    #[rstest]
+    #[case::define(OpCode::OP_DEF_GLOBAL)]
+    #[case::get(OpCode::OP_GET_GLOBAL)]
+    fn iterator_skips_the_global_name_operand(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
-        chunk.write_global(OpCode::OP_DEF_GLOBAL, intern_str("x"), 1);
+        chunk.write_global(opcode, intern_str("x"), 1);
         chunk.write_opcode(OpCode::OP_RET, 2);
 
         let items: Vec<_> = chunk.iter().collect();
 
-        assert_eq!(items, [(0, OpCode::OP_DEF_GLOBAL), (2, OpCode::OP_RET)]);
+        assert_eq!(items, [(0, opcode), (2, OpCode::OP_RET)]);
+    }
+
+    #[cfg(feature = "trace")]
+    #[rstest]
+    #[case::define(OpCode::OP_DEF_GLOBAL, "OP_DEF_GLOBAL")]
+    #[case::get(OpCode::OP_GET_GLOBAL, "OP_GET_GLOBAL")]
+    fn disassembly_shows_the_global_index_and_name(#[case] opcode: OpCode, #[case] expected: &str) {
+        let mut chunk = Chunk::new();
+        chunk.add_global_name(intern_str("x"));
+        chunk.write_global(opcode, intern_str("answer"), 1);
+
+        let instruction = chunk.format_instruction(0, opcode);
+        let fields: Vec<_> = instruction.split_whitespace().collect();
+
+        assert_eq!(fields, [expected, "1", "answer"]);
+    }
+
+    #[cfg(feature = "trace")]
+    #[rstest]
+    #[case::short(OpCode::OP_CONST, 1, ["OP_CONST", "1", "number(42.0)"])]
+    #[case::long(OpCode::OP_CONST_24, 256, ["OP_CONST_24", "256", "number(42.0)"])]
+    fn disassembly_shows_the_constant_index_and_value(
+        #[case] opcode: OpCode,
+        #[case] index: usize,
+        #[case] expected: [&str; 3],
+    ) {
+        let mut chunk = Chunk::new();
+        chunk.consts.resize(index, Value::nil);
+        chunk.write_constant(42.0.into(), 1);
+
+        let instruction = chunk.format_instruction(0, opcode);
+        let fields: Vec<_> = instruction.split_whitespace().collect();
+
+        assert_eq!(fields, expected);
+    }
+
+    #[cfg(feature = "trace")]
+    #[rstest]
+    #[case::nil(OpCode::OP_NIL)]
+    #[case::true_literal(OpCode::OP_TRUE)]
+    #[case::false_literal(OpCode::OP_FALSE)]
+    #[case::pop(OpCode::OP_POP)]
+    #[case::equal(OpCode::OP_EQ)]
+    #[case::not_equal(OpCode::OP_NE)]
+    #[case::greater(OpCode::OP_GT)]
+    #[case::greater_equal(OpCode::OP_GE)]
+    #[case::less(OpCode::OP_LT)]
+    #[case::less_equal(OpCode::OP_LE)]
+    #[case::add(OpCode::OP_ADD)]
+    #[case::subtract(OpCode::OP_SUB)]
+    #[case::multiply(OpCode::OP_MUL)]
+    #[case::divide(OpCode::OP_DIV)]
+    #[case::logical_not(OpCode::OP_NOT)]
+    #[case::negate(OpCode::OP_NEG)]
+    #[case::return_stmt(OpCode::OP_RET)]
+    #[case::print(OpCode::OP_PRINT)]
+    fn disassembly_shows_only_the_opcode_for_simple_instructions(#[case] opcode: OpCode) {
+        let mut chunk = Chunk::new();
+        chunk.write_opcode(opcode, 1);
+
+        let instruction = chunk.format_instruction(0, opcode);
+
+        assert_eq!(instruction, opcode.to_string());
     }
 }
