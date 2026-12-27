@@ -25,6 +25,9 @@ pub enum Op {
     Not,
     And,
     Or,
+
+    // Assignment
+    Assign,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +50,13 @@ impl Expr {
 
     pub fn new_var(name: Str) -> Self {
         Self::new(ExprKind::Var(name))
+    }
+
+    pub fn new_assign(name: Str, value: Expr) -> Self {
+        Self::new(ExprKind::Assign(AssignExpr {
+            name,
+            value: Rc::new(value),
+        }))
     }
 
     pub fn new_grouping(expr: Expr) -> Self {
@@ -102,6 +112,18 @@ impl Expr {
         (self.id, *name)
     }
 
+    /// Returns the node ID and a reference to the assignment expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this expression is not [`ExprKind::Assign`].
+    pub fn expect_assign(&self) -> (NodeId, &AssignExpr) {
+        let ExprKind::Assign(expr) = &self.kind else {
+            panic!();
+        };
+        (self.id, expr)
+    }
+
     /// Returns the node ID and a reference to the grouping expression.
     ///
     /// # Panics
@@ -144,9 +166,17 @@ impl Expr {
 pub enum ExprKind {
     Literal(Value),
     Var(Str),
+    Assign(AssignExpr),
     Grouping(GroupingExpr),
     Unary(UnaryExpr),
     Binary(BinaryExpr),
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct AssignExpr {
+    pub name: Str,
+    pub value: Rc<Expr>,
 }
 
 #[derive(Debug, Clone)]

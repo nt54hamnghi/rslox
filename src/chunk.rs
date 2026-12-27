@@ -1,5 +1,5 @@
 use crate::alloc::string::Str;
-use crate::opcode::OpCode::{self, OP_GET_GLOBAL};
+use crate::opcode::OpCode;
 use crate::value::Value;
 
 #[derive(Debug, Clone, Copy)]
@@ -177,7 +177,7 @@ impl Chunk {
 
     fn format_instruction(&self, offset: usize, opcode: OpCode) -> String {
         match opcode {
-            OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL => {
+            OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL | OpCode::OP_SET_GLOBAL => {
                 let index = self.code[offset + 1] as usize;
                 let name = self.globals[index];
                 format!("{:<18} {index:>4} {name}", opcode.to_string())
@@ -242,7 +242,10 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
         };
 
         match opcode {
-            OpCode::OP_CONST | OpCode::OP_DEF_GLOBAL | OP_GET_GLOBAL => {
+            OpCode::OP_CONST
+            | OpCode::OP_DEF_GLOBAL
+            | OpCode::OP_GET_GLOBAL
+            | OpCode::OP_SET_GLOBAL => {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
@@ -556,6 +559,8 @@ mod tests {
     #[case::define_last(OpCode::OP_DEF_GLOBAL, 255)]
     #[case::get_first(OpCode::OP_GET_GLOBAL, 0)]
     #[case::get_last(OpCode::OP_GET_GLOBAL, 255)]
+    #[case::set_first(OpCode::OP_SET_GLOBAL, 0)]
+    #[case::set_last(OpCode::OP_SET_GLOBAL, 255)]
     fn write_global_encodes_the_index(#[case] opcode: OpCode, #[case] index: u8) {
         let mut chunk = Chunk::new();
         for i in 0..index {
@@ -572,6 +577,7 @@ mod tests {
     #[rstest]
     #[case::define(OpCode::OP_DEF_GLOBAL)]
     #[case::get(OpCode::OP_GET_GLOBAL)]
+    #[case::set(OpCode::OP_SET_GLOBAL)]
     fn write_global_records_the_line_for_both_bytes(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
         chunk.write_global(opcode, intern_str("x"), 42);
@@ -607,6 +613,7 @@ mod tests {
     #[rstest]
     #[case::define(OpCode::OP_DEF_GLOBAL)]
     #[case::get(OpCode::OP_GET_GLOBAL)]
+    #[case::set(OpCode::OP_SET_GLOBAL)]
     fn iterator_skips_the_global_name_operand(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
         chunk.write_global(opcode, intern_str("x"), 1);
@@ -621,6 +628,7 @@ mod tests {
     #[rstest]
     #[case::define(OpCode::OP_DEF_GLOBAL, "OP_DEF_GLOBAL")]
     #[case::get(OpCode::OP_GET_GLOBAL, "OP_GET_GLOBAL")]
+    #[case::set(OpCode::OP_SET_GLOBAL, "OP_SET_GLOBAL")]
     fn disassembly_shows_the_global_index_and_name(#[case] opcode: OpCode, #[case] expected: &str) {
         let mut chunk = Chunk::new();
         chunk.add_global_name(intern_str("x"));

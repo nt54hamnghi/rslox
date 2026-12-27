@@ -1,13 +1,15 @@
 # Writing tests
 
-1. Prioritize simplicity and readability. Each test should make sense on its own. Repeat a few lines of setup when that makes the behavior easier to see.
-2. Read nearby tests first. Follow their style and append new tests at the end of the tests module.
-3. Name each test after one observable behavior. Keep the name concise and accurate for every case. Leave implicit details out of the name. For example, `op_get_global_pushes_the_value` is enough even when the test also checks that the global remains defined.
-4. Use the narrowest relevant method when that keeps the test simple. If calling it directly requires a lot of setup, use the next convenient entry point.
-5. Keep setup short. Extract a test-only helper when it makes the test easier to read. Bind results and expected values to local variables before a long assertion.
-6. Use `rstest` with descriptive case names when the cases exercise the same behavior. Split tests when the reason for the assertion changes. Similar setup alone is a poor reason to combine tests.
-7. Assert the result the caller cares about. Parser tests check AST structure and source lines. Compiler tests check emitted bytecode. Avoid depending on private error wrappers or temporary `todo!()` branches.
-8. Update an existing test only when the change affects the behavior it already covers. For example, extend the global index encoding test to cover both `OP_DEF_GLOBAL` and `OP_GET_GLOBAL`. Add a separate test for a distinct behavior.
+1. Read the surrounding tests before writing any test code.
+2. Extend an existing test whenever it covers the same behavior. Add `rstest` cases or update the test body.
+3. Add a new test only when no existing test can cover the behavior. Append it at the end of the tests module.
+4. Match the naming conventions and body style of similar tests, including setup, variable names, and assertions.
+5. Prioritize simplicity and readability. Each test should make sense on its own. Repeat a few lines of setup when that makes the behavior easier to see.
+6. Name each test after one observable behavior. Keep the name concise and accurate for every case. Leave implicit details out of the name. For example, `op_get_global_pushes_the_value` is enough even when the test also checks that the global remains defined.
+7. Use the narrowest relevant method when that keeps the test simple. If calling it directly requires a lot of setup, use the next convenient entry point.
+8. Keep setup short. Extract a test-only helper when it makes the test easier to read. Bind results and expected values to local variables before a long assertion.
+9. Use `rstest` with descriptive case names when the cases exercise the same behavior. Split tests when the reason for the assertion changes. Similar setup alone is a poor reason to combine tests.
+10. Assert the result the caller cares about. Parser tests check AST structure and source lines. Compiler tests check emitted bytecode. Avoid depending on private error wrappers or temporary `todo!()` branches.
 
 ## Examples from src/parser.rs
 

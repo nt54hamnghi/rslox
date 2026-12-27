@@ -148,9 +148,17 @@ impl VM {
                 };
                 self.stack.push(*value)?;
             }
+            OpCode::OP_SET_GLOBAL => {
+                let name = self.read_global();
+                let Some(value) = self.globals.get_mut(&name) else {
+                    return Err(self.error(format!("undefined variable '{name}'")));
+                };
+                *value = *self.stack.peek(0).unwrap();
+            }
             OpCode::OP_DEF_GLOBAL => {
                 let name = self.read_global();
-                self.globals.insert(name, self.stack.pop().unwrap());
+                self.globals.insert(name, *self.stack.peek(0).unwrap());
+                self.stack.pop().unwrap();
             }
             OpCode::OP_EQ => {
                 let (l, r) = self.pop_operands();
@@ -634,16 +642,22 @@ mod tests {
         assert_eq!(vm.globals[&name], Value::number(42.0));
     }
 
-    #[test]
-    fn op_get_global_reports_undefined_variable() {
+    #[rstest]
+    #[case::get(OpCode::OP_GET_GLOBAL)]
+    #[case::set(OpCode::OP_SET_GLOBAL)]
+    fn global_access_reports_undefined_variable(#[case] opcode: OpCode) {
         let mut vm = VM::new();
-        vm.chunk
-            .write_global(OpCode::OP_GET_GLOBAL, intern_str("x"), 3);
+        let name = intern_str("x");
+        vm.chunk.write_global(opcode, name, 3);
+        if opcode == OpCode::OP_SET_GLOBAL {
+            vm.stack.push(42.0.into()).unwrap();
+        }
 
         let Error::Runtime(err) = vm.run().unwrap_err() else {
             panic!("expected a runtime error");
         };
         assert_located::<StringError>(err, 3, "undefined variable 'x'");
+        assert!(!vm.globals.contains_key(&name));
     }
 
     #[test]
@@ -662,10 +676,12 @@ mod tests {
         assert_eq!(vm.globals[&intern_str("y")], Value::number(2.0));
     }
 
-    #[test]
-    fn new_global_is_undefined_in_its_initializer() {
+    #[rstest]
+    #[case::self_initializer("var x = x;")]
+    #[case::assignment("x = 42;")]
+    fn interpret_reports_undefined_global(#[case] source: &str) {
         let mut vm = VM::new();
-        let Error::Runtime(err) = vm.interpret("var x = x;").unwrap_err() else {
+        let Error::Runtime(err) = vm.interpret(source).unwrap_err() else {
             panic!("expected a runtime error");
         };
 
@@ -689,6 +705,12 @@ mod tests {
 
         assert_eq!(vm.globals[&intern_str("x")], Value::number(1.0));
         assert_eq!(vm.globals[&intern_str("y")], Value::number(2.0));
+
+        vm.interpret("x = 42;").unwrap();
+        vm.interpret("var y = x;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(42.0));
+        assert_eq!(vm.globals[&intern_str("y")], Value::number(42.0));
     }
 
     #[test]
@@ -706,5 +728,28 @@ mod tests {
         vm.interpret("var x = 42;").unwrap();
 
         assert_eq!(vm.globals[&intern_str("x")], Value::number(42.0));
+    }
+
+    #[test]
+    fn op_set_global_updates_the_value_and_keeps_it_on_the_stack() {
+        let mut vm = VM::new();
+        let name = intern_str("x");
+        vm.globals.insert(name, 1.0.into());
+        vm.chunk.write_global(OpCode::OP_SET_GLOBAL, name, 1);
+        vm.stack.push(42.0.into()).unwrap();
+
+        vm.run().unwrap();
+
+        assert_eq!(vm.globals[&name], Value::number(42.0));
+        assert_eq!(vm.stack.as_slice(), &[Value::number(42.0)]);
+    }
+
+    #[test]
+    fn assignment_returns_the_assigned_value() {
+        let mut vm = VM::new();
+        vm.interpret("var x = 1; var y = x = 42;").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(42.0));
+        assert_eq!(vm.globals[&intern_str("y")], Value::number(42.0));
     }
 }

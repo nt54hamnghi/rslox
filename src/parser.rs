@@ -1,5 +1,7 @@
+use color_eyre::eyre::bail;
+
 use crate::alloc;
-use crate::ast::expr::{Expr, Op};
+use crate::ast::expr::{Expr, ExprKind, Op};
 use crate::ast::stmt::Stmt;
 use crate::ast::{Ast, SourceLines};
 use crate::errors::{ErrorGroup, located};
@@ -155,11 +157,10 @@ impl<'src> Parser<'src> {
 
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<Expr> {
         let Some(token) = self.next().transpose()? else {
-            return Err(located!(
+            bail!(located!(
                 "expected expression, found end of input",
                 self.scanner.line()
-            )
-            .into());
+            ))
         };
 
         let mut lhs = match token.kind() {
@@ -175,9 +176,7 @@ impl<'src> Parser<'src> {
             }
             kind => {
                 self.lookahead = Some(token);
-                return Err(located!("unexpected token {kind}", token.line())
-                    .at(token.lexeme())
-                    .into());
+                bail!(located!("unexpected token {kind}", token.line()).at(token.lexeme()))
             }
         };
 
@@ -185,9 +184,10 @@ impl<'src> Parser<'src> {
             let Some(token) = self.peek() else {
                 break;
             };
-            let token = token?;
-            if let Some(Rule { op, prec }) = token.infix_rule() {
+
+            if let Some(Rule { op, prec }) = token?.infix_rule() {
                 let (lbp, rbp) = match prec {
+                    Precedence::ASSIGNMENT => (prec as u8 + 1, prec as u8),
                     Precedence::EQUALITY
                     | Precedence::COMPARISON
                     | Precedence::TERM
@@ -200,9 +200,18 @@ impl<'src> Parser<'src> {
                 }
 
                 // consumed the operator token
-                let _ = self.next();
+                let token = self.next().unwrap().unwrap();
                 let rhs = self.expr(rbp)?;
-                lhs = self.record_expr(Expr::new_binary(op, lhs, rhs), token.line());
+
+                let line = token.line();
+                lhs = if op == Op::Assign {
+                    let ExprKind::Var(name) = lhs.kind() else {
+                        bail!(located!("invalid assignment target", line))
+                    };
+                    self.record_expr(Expr::new_assign(*name, rhs), line)
+                } else {
+                    self.record_expr(Expr::new_binary(op, lhs, rhs), line)
+                };
 
                 continue;
             }
@@ -383,6 +392,10 @@ impl<'src> Token<'src> {
 
     fn infix_rule(&self) -> Option<Rule> {
         match self.kind() {
+            TokenKind::EQUAL => Some(Rule {
+                op: Op::Assign,
+                prec: Precedence::ASSIGNMENT,
+            }),
             TokenKind::EQUAL_EQUAL => Some(Rule {
                 op: Op::Eq,
                 prec: Precedence::EQUALITY,
@@ -991,5 +1004,55 @@ mod tests {
         let y = Expr::new_var(intern_str("y"));
 
         assert_eq!(expr, Expr::new_binary(Op::Add, x, y));
+    }
+
+    #[test]
+    fn parse_assignment() {
+        let expr = Parser::new("x = 42").expr(0).unwrap();
+        let expected = Expr::new_assign(intern_str("x"), literal(42.0));
+
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn records_separate_lines_for_assignment_and_value() {
+        let mut parser = Parser::new("x\n=\n42");
+        let expr = parser.expr(0).unwrap();
+        let (id, assign) = expr.expect_assign();
+
+        assert_eq!(parser.lines[&id], 2);
+        assert_eq!(parser.lines[&assign.value.id()], 3);
+    }
+
+    #[test]
+    fn parse_assignment_precedence() {
+        let expr = Parser::new("x = a == b").expr(0).unwrap();
+        let a = Expr::new_var(intern_str("a"));
+        let b = Expr::new_var(intern_str("b"));
+        let expected = Expr::new_assign(intern_str("x"), Expr::new_binary(Op::Eq, a, b));
+
+        assert_eq!(expr, expected);
+    }
+
+    #[test]
+    fn parse_assignment_associativity() {
+        let expr = Parser::new("x = y = 42").expr(0).unwrap();
+        let expected = Expr::new_assign(
+            intern_str("x"),
+            Expr::new_assign(intern_str("y"), literal(42.0)),
+        );
+
+        assert_eq!(expr, expected);
+    }
+
+    #[rstest]
+    #[case::literal("42 = 1;", 1)]
+    #[case::grouped_variable("(x) = 1;", 1)]
+    #[case::binary_expression("x + y = 1;", 1)]
+    #[case::multiline("42\n=\n1\n;", 2)]
+    fn expr_reports_invalid_assignment_targets(#[case] source: &str, #[case] line: usize) {
+        let err = Parser::new(source).expr(0).unwrap_err();
+
+        assert_located::<StringError>(err, line, "invalid assignment target");
     }
 }
