@@ -36,6 +36,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             StmtKind::Print(_) => self.print_stmt(stmt),
             StmtKind::Expr(_) => self.expr_stmt(stmt),
             StmtKind::VarDecl(_) => self.var_decl(stmt),
+            StmtKind::Block(_) => todo!("block statements"),
         }
     }
 

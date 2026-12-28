@@ -8,6 +8,14 @@ pub struct Stmt {
     kind: StmtKind,
 }
 
+// Compare only the statement tree.
+#[cfg(test)]
+impl PartialEq for Stmt {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
 impl Stmt {
     fn new(kind: StmtKind) -> Self {
         Self {
@@ -26,6 +34,10 @@ impl Stmt {
 
     pub fn new_var_decl(name: Str, init: Option<Expr>) -> Self {
         Self::new(StmtKind::VarDecl(VarStmt { name, init }))
+    }
+
+    pub fn new_block(stmts: Vec<Stmt>) -> Self {
+        Self::new(StmtKind::Block(stmts))
     }
 
     pub fn id(&self) -> NodeId {
@@ -71,6 +83,18 @@ impl Stmt {
         };
         (self.id, stmt)
     }
+
+    /// Returns the node ID and the statements in the block.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this statement is not [`StmtKind::Block`].
+    pub fn expect_block(&self) -> (NodeId, &[Stmt]) {
+        let StmtKind::Block(stmts) = &self.kind else {
+            panic!();
+        };
+        (self.id, stmts)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +103,7 @@ pub enum StmtKind {
     Print(Expr),
     Expr(Expr),
     VarDecl(VarStmt),
+    Block(Vec<Stmt>),
 }
 
 #[derive(Debug, Clone)]

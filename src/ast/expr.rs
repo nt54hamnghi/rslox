@@ -36,6 +36,14 @@ pub struct Expr {
     kind: ExprKind,
 }
 
+// Compare only the expression tree.
+#[cfg(test)]
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
 impl Expr {
     fn new(kind: ExprKind) -> Self {
         Self {

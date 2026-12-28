@@ -450,13 +450,6 @@ mod tests {
 
     use rstest::rstest;
 
-    // Each parse allocates fresh node IDs. Compare only the expression tree.
-    impl PartialEq for Expr {
-        fn eq(&self, other: &Self) -> bool {
-            self.kind() == other.kind()
-        }
-    }
-
     fn literal(value: impl Into<Value>) -> Expr {
         Expr::new_literal(value.into())
     }
