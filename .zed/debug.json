@@ -6,8 +6,9 @@
             "args": ["build"],
         },
         "request": "launch",
-        "program": "$ZED_WORKTREE_ROOT/target/debug/codecrafters-interpreter",
-        "args": ["run", "test.lox"],
+        "program": "$ZED_WORKTREE_ROOT/target/debug/rslox",
+        "args": ["./temp/test.lox"],
+        "cwd": "$ZED_WORKTREE_ROOT",
         "adapter": "CodeLLDB",
         // sourceLanguages is required for CodeLLDB (not GDB) when using Rust
         "sourceLanguages": ["rust"],

@@ -1,0 +1,468 @@
+use color_eyre::eyre::bail;
+
+use crate::alloc::string::Str;
+use crate::ast::Ast;
+use crate::ast::expr::{Expr, ExprKind, Op};
+use crate::ast::stmt::{Stmt, StmtKind};
+use crate::chunk::Chunk;
+use crate::opcode::OpCode;
+use crate::value::Value;
+
+pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
+    let mut compiler = Compiler::new(ast, chunk);
+    compiler.compile()
+}
+
+#[derive(Debug)]
+struct Compiler<'ast, 'chunk> {
+    ast: &'ast Ast,
+    chunk: &'chunk mut Chunk,
+}
+
+impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
+    fn new(ast: &'ast Ast, chunk: &'chunk mut Chunk) -> Self {
+        Self { ast, chunk }
+    }
+
+    fn compile(&mut self) -> color_eyre::Result<()> {
+        for s in self.ast.body() {
+            self.stmt(s)?;
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+        match stmt.kind() {
+            StmtKind::Print(_) => self.print_stmt(stmt),
+            StmtKind::Expr(_) => self.expr_stmt(stmt),
+            StmtKind::VarDecl(_) => self.var_decl(stmt),
+        }
+    }
+
+    fn print_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
+        let (id, expr) = stmt.expect_print();
+        self.expr(expr);
+        let line = self.ast.line(id);
+        self.emit_opcode(OpCode::OP_PRINT, line);
+        Ok(())
+    }
+
+    fn expr_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
+        let (id, expr) = stmt.expect_expr();
+        self.expr(expr);
+        let line = self.ast.line(id);
+        self.emit_opcode(OpCode::OP_POP, line);
+        Ok(())
+    }
+
+    fn var_decl(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+        let (id, var) = stmt.expect_var();
+        let line = self.ast.line(id);
+
+        match &var.init {
+            Some(expr) => self.expr(expr),
+            None => self.emit_opcode(OpCode::OP_NIL, line),
+        };
+        self.emit_def_global(var.name, line);
+
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match expr.kind() {
+            ExprKind::Literal(_) => self.literal(expr),
+            ExprKind::Var(_) => self.var(expr),
+            ExprKind::Assign(_) => self.assign(expr),
+            ExprKind::Grouping(_) => self.grouping(expr),
+            ExprKind::Unary(_) => self.unary(expr),
+            ExprKind::Binary(_) => self.binary(expr),
+        }
+    }
+
+    fn literal(&mut self, expr: &Expr) {
+        let (id, value) = expr.expect_literal();
+        let line = self.ast.line(id);
+        self.emit_constant(*value, line);
+    }
+
+    fn var(&mut self, expr: &Expr) {
+        let (id, name) = expr.expect_var();
+        let line = self.ast.line(id);
+        self.emit_get_global(name, line);
+    }
+
+    fn assign(&mut self, expr: &Expr) {
+        let (id, assign) = expr.expect_assign();
+        let line = self.ast.line(id);
+
+        self.expr(&assign.value);
+        self.emit_set_global(assign.name, line);
+    }
+
+    fn grouping(&mut self, expr: &Expr) {
+        let (_, grp) = expr.expect_grouping();
+        self.expr(&grp.expr)
+    }
+
+    fn unary(&mut self, expr: &Expr) {
+        let (id, unary) = expr.expect_unary();
+        self.expr(&unary.operand);
+        let opcode = unary.op.try_into().unwrap();
+        let line = self.ast.line(id);
+        self.emit_opcode(opcode, line);
+    }
+
+    fn binary(&mut self, expr: &Expr) {
+        let (id, binary) = expr.expect_binary();
+        self.expr(&binary.left);
+        self.expr(&binary.right);
+        let opcode = binary.op.try_into().unwrap();
+        let line = self.ast.line(id);
+        self.emit_opcode(opcode, line);
+    }
+
+    fn emit_byte(&mut self, byte: u8, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_byte(byte, line);
+    }
+
+    fn emit_opcode(&mut self, opcode: OpCode, line: usize) {
+        self.emit_byte(opcode as u8, line);
+    }
+
+    fn emit_constant(&mut self, value: Value, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_constant(value, line);
+    }
+
+    fn emit_def_global(&mut self, name: Str, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_global(OpCode::OP_DEF_GLOBAL, name, line);
+    }
+
+    fn emit_get_global(&mut self, name: Str, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_global(OpCode::OP_GET_GLOBAL, name, line);
+    }
+
+    fn emit_set_global(&mut self, name: Str, line: usize) {
+        debug_assert_ne!(line, 0);
+        self.chunk.write_global(OpCode::OP_SET_GLOBAL, name, line);
+    }
+}
+
+impl TryFrom<Op> for OpCode {
+    type Error = color_eyre::Report;
+
+    fn try_from(op: Op) -> Result<Self, Self::Error> {
+        let code = match op {
+            Op::Add => Self::OP_ADD,
+            Op::Sub => Self::OP_SUB,
+            Op::Mul => Self::OP_MUL,
+            Op::Div => Self::OP_DIV,
+            Op::Neg => Self::OP_NEG,
+            Op::Eq => Self::OP_EQ,
+            Op::Ne => Self::OP_NE,
+            Op::Gt => Self::OP_GT,
+            Op::Ge => Self::OP_GE,
+            Op::Lt => Self::OP_LT,
+            Op::Le => Self::OP_LE,
+            Op::Not => Self::OP_NOT,
+            Op::And | Op::Or => todo!("short-circuit logical operators"),
+            Op::Assign => bail!("assignment requires a target-specific opcode"),
+        };
+
+        Ok(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alloc::intern_str;
+    use crate::opcode::OpCode::*;
+    use crate::parser::{parse, parse_expr};
+
+    use rstest::rstest;
+
+    impl Compiler<'_, '_> {
+        fn compile_expr(source: &str) -> Chunk {
+            let (expr, lines) = parse_expr(source).unwrap();
+            let ast = Ast::new(Vec::new(), lines);
+            let mut chunk = Chunk::new();
+            let mut compiler = Compiler::new(&ast, &mut chunk);
+            compiler.expr(&expr);
+            chunk
+        }
+    }
+
+    #[rstest]
+    #[case::number("42", Value::number(42.0))]
+    #[case::nil("nil", Value::nil)]
+    #[case::true_boolean("true", Value::boolean(true))]
+    #[case::false_boolean("false", Value::boolean(false))]
+    #[case::string("\"lox\"", Value::string(intern_str("lox")))]
+    fn compile_literal(#[case] source: &str, #[case] value: Value) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert_eq!(chunk.values(), &[value]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0]);
+    }
+
+    #[rstest]
+    #[case::negate("-42", Value::number(42.0), OP_NEG)]
+    #[case::logical_not("!true", Value::boolean(true), OP_NOT)]
+    fn compile_unary(#[case] source: &str, #[case] operand: Value, #[case] opcode: OpCode) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert_eq!(chunk.values(), &[operand]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, opcode as u8]);
+    }
+
+    #[rstest]
+    #[case::add("8 + 2", OP_ADD)]
+    #[case::sub("8 - 2", OP_SUB)]
+    #[case::mul("8 * 2", OP_MUL)]
+    #[case::div("8 / 2", OP_DIV)]
+    #[case::equal("8 == 2", OP_EQ)]
+    #[case::not_equal("8 != 2", OP_NE)]
+    #[case::greater("8 > 2", OP_GT)]
+    #[case::greater_equal("8 >= 2", OP_GE)]
+    #[case::less("8 < 2", OP_LT)]
+    #[case::less_equal("8 <= 2", OP_LE)]
+    fn compile_binary(#[case] source: &str, #[case] opcode: OpCode) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert_eq!(chunk.values(), &[8.0, 2.0].map(Value::from));
+        assert_eq!(
+            chunk.code(),
+            &[OP_CONST as u8, 0, OP_CONST as u8, 1, opcode as u8]
+        );
+    }
+
+    #[test]
+    fn compile_grouped_expression() {
+        let chunk = Compiler::compile_expr("8 - (4 + 2)");
+
+        assert_eq!(chunk.values(), &[8.0, 4.0, 2.0].map(Value::from));
+        assert_eq!(
+            chunk.code(),
+            &[
+                OP_CONST as u8,
+                0,
+                OP_CONST as u8,
+                1,
+                OP_CONST as u8,
+                2,
+                OP_ADD as u8,
+                OP_SUB as u8,
+            ]
+        );
+    }
+
+    #[rstest]
+    #[case::operator_on_second_line("8\n+ -2", 2)]
+    #[case::operator_on_first_line("8 +\n-2", 1)]
+    fn compile_preserves_expression_lines(#[case] source: &str, #[case] add_line: usize) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert_eq!(chunk.get_line(0), 1); // 8
+        assert_eq!(chunk.get_line(2), 2); // 2
+        assert_eq!(chunk.get_line(4), 2); // -
+        assert_eq!(chunk.get_line(5), add_line); // +
+    }
+
+    #[test]
+    fn compile_print_stmt() {
+        let ast = parse("print\n42;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_PRINT as u8]);
+        assert_eq!(chunk.get_line(0), 2);
+        assert_eq!(chunk.get_line(2), 1);
+    }
+
+    #[test]
+    fn compile_expr_stmt() {
+        let ast = parse("42\n;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_POP as u8]);
+        assert_eq!(chunk.get_line(0), 1);
+        assert_eq!(chunk.get_line(2), 2);
+    }
+
+    #[test]
+    fn compile_var_stmt_without_initializer() {
+        let ast = parse("var x;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.globals(), &[intern_str("x")]);
+        assert_eq!(chunk.code(), &[OP_NIL as u8, OP_DEF_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_var_stmt_with_initializer() {
+        let ast = parse("var answer = 42;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.globals(), &[intern_str("answer")]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_DEF_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_uses_the_correct_global_index_for_each_declaration() {
+        let ast = parse("var x; var y;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        let expected = [
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            0,
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            1,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("x"), intern_str("y")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_preserves_declaration_and_initializer_lines() {
+        let ast = parse("var\nanswer =\n42;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        assert_eq!(chunk.get_line(0), 3); // 42
+        assert_eq!(chunk.get_line(2), 1); // var
+    }
+
+    #[rstest]
+    #[case::define(OP_DEF_GLOBAL)]
+    #[case::get(OP_GET_GLOBAL)]
+    #[case::set(OP_SET_GLOBAL)]
+    fn emit_global_uses_the_existing_index_and_source_line(#[case] opcode: OpCode) {
+        let ast = Ast::new(Vec::new(), Default::default());
+        let mut chunk = Chunk::new();
+        chunk.add_global_name(intern_str("x"));
+        chunk.add_global_name(intern_str("y"));
+        let mut compiler = Compiler::new(&ast, &mut chunk);
+
+        let name = intern_str("y");
+        match opcode {
+            OP_DEF_GLOBAL => compiler.emit_def_global(name, 42),
+            OP_GET_GLOBAL => compiler.emit_get_global(name, 42),
+            OP_SET_GLOBAL => compiler.emit_set_global(name, 42),
+            _ => unreachable!(),
+        }
+
+        assert_eq!(chunk.code(), &[opcode as u8, 1]);
+        assert_eq!(chunk.get_line(0), 42);
+        assert_eq!(chunk.get_line(1), 42);
+    }
+
+    #[test]
+    fn compile_variable() {
+        let chunk = Compiler::compile_expr("answer");
+
+        assert_eq!(chunk.globals(), &[intern_str("answer")]);
+        assert_eq!(chunk.code(), &[OP_GET_GLOBAL as u8, 0]);
+    }
+
+    #[test]
+    fn compile_preserves_the_variable_line() {
+        let chunk = Compiler::compile_expr("\nanswer");
+
+        assert_eq!(chunk.get_line(0), 2);
+        assert_eq!(chunk.get_line(1), 2);
+    }
+
+    #[test]
+    fn variable_read_reuses_the_declaration_index() {
+        let ast = parse("var x; x;").unwrap();
+        let mut chunk = Chunk::new();
+        compile(&ast, &mut chunk).unwrap();
+
+        let expected = [
+            OP_NIL as u8,
+            OP_DEF_GLOBAL as u8,
+            0,
+            OP_GET_GLOBAL as u8,
+            0,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("x")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_binary_with_variable_operands() {
+        let chunk = Compiler::compile_expr("x + y");
+
+        let expected = [OP_GET_GLOBAL as u8, 0, OP_GET_GLOBAL as u8, 1, OP_ADD as u8];
+        assert_eq!(chunk.globals(), &[intern_str("x"), intern_str("y")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[rstest]
+    #[case::literal(
+        "x = 42",
+        &[intern_str("x")],
+        &[Value::number(42.0)],
+        &[OP_CONST as u8, 0, OP_SET_GLOBAL as u8, 0]
+    )]
+    #[case::variable(
+        "x = y",
+        &[intern_str("y"), intern_str("x")],
+        &[],
+        &[OP_GET_GLOBAL as u8, 0, OP_SET_GLOBAL as u8, 1]
+    )]
+    #[case::binary_expression(
+        "x = y + 1",
+        &[intern_str("y"), intern_str("x")],
+        &[Value::number(1.0)],
+        &[OP_GET_GLOBAL as u8, 0, OP_CONST as u8, 0, OP_ADD as u8, OP_SET_GLOBAL as u8, 1]
+    )]
+    #[case::read_modify_write(
+        "x = x + 1",
+        &[intern_str("x")],
+        &[Value::number(1.0)],
+        &[OP_GET_GLOBAL as u8, 0, OP_CONST as u8, 0, OP_ADD as u8, OP_SET_GLOBAL as u8, 0]
+    )]
+    #[case::nested_assignment(
+        "x = (y = 42)",
+        &[intern_str("y"), intern_str("x")],
+        &[Value::number(42.0)],
+        &[OP_CONST as u8, 0, OP_SET_GLOBAL as u8, 0, OP_SET_GLOBAL as u8, 1]
+    )]
+    fn compile_assignment(
+        #[case] source: &str,
+        #[case] globals: &[Str],
+        #[case] values: &[Value],
+        #[case] expected: &[u8],
+    ) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert_eq!(chunk.globals(), globals);
+        assert_eq!(chunk.values(), values);
+        assert_eq!(chunk.code(), expected);
+    }
+
+    #[test]
+    fn compile_preserves_assignment_and_value_lines() {
+        let chunk = Compiler::compile_expr("x\n=\n42");
+
+        assert_eq!(chunk.get_line(0), 3);
+        assert_eq!(chunk.get_line(1), 3);
+        assert_eq!(chunk.get_line(2), 2);
+        assert_eq!(chunk.get_line(3), 2);
+    }
+}
