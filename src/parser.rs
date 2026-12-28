@@ -6,7 +6,6 @@ use crate::ast::stmt::Stmt;
 use crate::ast::{Ast, SourceLines};
 use crate::errors::{ErrorGroup, located};
 use crate::scanner::Scanner;
-use crate::token::TokenKind::SEMICOLON;
 use crate::token::{Token, TokenKind};
 use crate::value::Value;
 
@@ -43,13 +42,15 @@ impl<'src> Parser<'src> {
         let mut body = Vec::new();
         let mut errors = ErrorGroup::new();
 
-        while let Some(token) = self.peek() {
-            match token.and_then(|_| self.decl()) {
-                Ok(decl) => body.push(decl),
-                Err(err) => {
-                    errors.push(err);
-                    errors.extend(self.sync());
-                }
+        while let Some(result) = self.peek() {
+            if let Err(err) = result {
+                errors.push(err);
+                continue;
+            }
+
+            match self.decl() {
+                Ok(stmt) => body.push(stmt),
+                Err(grp) => errors.extend(grp),
             }
         }
 
@@ -60,6 +61,34 @@ impl<'src> Parser<'src> {
         Ok(Ast::new(body, self.lines))
     }
 
+    // declaration ::= classDecl
+    //               | funDecl
+    //               | varDecl
+    //               | statement ;
+    fn decl(&mut self) -> Result<Stmt, ErrorGroup> {
+        if let Some(token) = self.next_match(TokenKind::CLASS) {
+            todo!()
+        } else if let Some(token) = self.next_match(TokenKind::FUN) {
+            todo!()
+        } else if let Some(token) = self.next_match(TokenKind::VAR) {
+            self.var_decl(token?).map_err(|err| self.recover(err))
+        } else {
+            self.stmt()
+        }
+    }
+
+    /// Recovers from a parse error and returns it with any additional errors.
+    ///
+    /// Parser methods that return an [`ErrorGroup`] handle their own recovery.
+    /// Callers can resume parsing without further recovery.
+    fn recover(&mut self, err: color_eyre::Report) -> ErrorGroup {
+        let mut errors = ErrorGroup::from(err);
+        errors.extend(self.sync());
+        errors
+    }
+
+    /// Advances to a point where parsing can resume and returns any errors
+    /// encountered along the way.
     fn sync(&mut self) -> ErrorGroup {
         let mut errors = ErrorGroup::new();
         while let Some(result) = self.peek() {
@@ -73,7 +102,8 @@ impl<'src> Parser<'src> {
                     | TokenKind::IF
                     | TokenKind::WHILE
                     | TokenKind::PRINT
-                    | TokenKind::RETURN => break,
+                    | TokenKind::RETURN
+                    | TokenKind::RIGHT_BRACE => break,
                     _ => {
                         self.next().unwrap();
                         if token.kind() == TokenKind::SEMICOLON {
@@ -86,22 +116,6 @@ impl<'src> Parser<'src> {
         errors
     }
 
-    // declaration ::= classDecl
-    //               | funDecl
-    //               | varDecl
-    //               | statement ;
-    fn decl(&mut self) -> color_eyre::Result<Stmt> {
-        if let Some(token) = self.next_match(TokenKind::CLASS) {
-            todo!()
-        } else if let Some(token) = self.next_match(TokenKind::FUN) {
-            todo!()
-        } else if let Some(token) = self.next_match(TokenKind::VAR) {
-            self.var_decl(token?)
-        } else {
-            self.stmt()
-        }
-    }
-
     // varDecl ::= "var" IDENTIFIER ( "=" expression )? ";" ;
     fn var_decl(&mut self, token: Token) -> color_eyre::Result<Stmt> {
         let ident = self.consume(TokenKind::IDENTIFIER)?;
@@ -111,7 +125,7 @@ impl<'src> Parser<'src> {
             .transpose()?
             .map(|_| self.expr(0))
             .transpose()?;
-        self.consume(SEMICOLON)?;
+        self.consume(TokenKind::SEMICOLON)?;
         let stmt = self.record_stmt(Stmt::new_var_decl(name, init), token.line());
         Ok(stmt)
     }
@@ -123,9 +137,9 @@ impl<'src> Parser<'src> {
     //             | whileStmt
     //             | ifStmt
     //             | block ;
-    fn stmt(&mut self) -> color_eyre::Result<Stmt> {
+    fn stmt(&mut self) -> Result<Stmt, ErrorGroup> {
         if let Some(token) = self.next_match(TokenKind::PRINT) {
-            self.print_stmt(token?)
+            self.print_stmt(token?).map_err(|err| self.recover(err))
         } else if let Some(token) = self.next_match(TokenKind::RETURN) {
             todo!()
         } else if let Some(token) = self.next_match(TokenKind::FOR) {
@@ -135,9 +149,9 @@ impl<'src> Parser<'src> {
         } else if let Some(token) = self.next_match(TokenKind::IF) {
             todo!()
         } else if let Some(token) = self.next_match(TokenKind::LEFT_BRACE) {
-            todo!()
+            self.block(token?)
         } else {
-            self.expr_stmt()
+            self.expr_stmt().map_err(|err| self.recover(err))
         }
     }
 
@@ -153,6 +167,40 @@ impl<'src> Parser<'src> {
         let token = self.consume(TokenKind::SEMICOLON)?;
         let stmt = self.record_stmt(Stmt::new_expr(expr), token.line());
         Ok(stmt)
+    }
+
+    fn block(&mut self, token: Token<'_>) -> Result<Stmt, ErrorGroup> {
+        let mut body = Vec::new();
+        let mut errors = ErrorGroup::new();
+
+        while let Some(result) = self.peek() {
+            let next = match result {
+                Ok(token) => token,
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
+            };
+
+            if next.kind() == TokenKind::RIGHT_BRACE {
+                break;
+            }
+
+            match self.decl() {
+                Ok(stmt) => body.push(stmt),
+                Err(grp) => errors.extend(grp),
+            }
+        }
+
+        if let Err(err) = self.consume(TokenKind::RIGHT_BRACE) {
+            errors.push(err);
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(self.record_stmt(Stmt::new_block(body), token.line()))
     }
 
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<Expr> {
@@ -870,9 +918,13 @@ mod tests {
     #[case::missing_identifier("var = 42;", "expected identifier, found =")]
     #[case::missing_initializer("var x = ;", "unexpected token ;")]
     #[case::missing_var_semicolon("var x = 42", "expected ;, found end of input")]
+    #[case::missing_right_brace("{ 42;", "expected }, found end of input")]
     fn reports_syntax_errors(#[case] source: &str, #[case] msg: &str) {
-        let err = Parser::new(source).decl().unwrap_err();
+        let errors = Parser::new(source).decl().unwrap_err();
+        let mut errors = errors.into_iter();
+        let err = errors.next().unwrap();
         assert_located::<StringError>(err, 1, msg);
+        assert!(errors.next().is_none());
     }
 
     #[test]
@@ -894,7 +946,8 @@ mod tests {
     #[case::while_loop("* 42 while", TokenKind::WHILE)]
     #[case::print("* 42 print", TokenKind::PRINT)]
     #[case::return_stmt("* 42 return", TokenKind::RETURN)]
-    fn sync_stops_before_keyword(#[case] source: &str, #[case] expected: TokenKind) {
+    #[case::right_brace("* 42 }", TokenKind::RIGHT_BRACE)]
+    fn sync_stops_before_boundary(#[case] source: &str, #[case] expected: TokenKind) {
         let mut parser = Parser::new(source);
         let errors = parser.sync();
 
@@ -954,9 +1007,12 @@ mod tests {
         assert_eq!(err.to_string(), expected.to_string());
     }
 
-    #[test]
-    fn program_recovers_from_syntax_errors() {
-        let err = Parser::new("var x = ;\n1 + * 2;").program().unwrap_err();
+    #[rstest]
+    #[case::after_declaration("var x = ;\n1 + * 2;")]
+    #[case::after_block("{ var x = ; }\n1 + * 2;")]
+    #[case::after_nested_block("{ { var x = ; }\n1 + * 2; }")]
+    fn program_recovers_from_syntax_errors(#[case] source: &str) {
+        let err = Parser::new(source).program().unwrap_err();
         let first = located!("unexpected token ;", 1usize).at(";");
         let second = located!("unexpected token *", 2usize).at("*");
 
@@ -977,10 +1033,13 @@ mod tests {
         let source = "@;\n42;\nvar x = ;\nvar y;\n#;";
         let err = Parser::new(source).program().unwrap_err();
         let first = located!("unexpected character '@'", 1usize);
-        let second = located!("unexpected token ;", 3usize).at(";");
-        let third = located!("unexpected character '#'", 5usize);
+        let second = located!("unexpected token ;", 1usize).at(";");
+        let third = located!("unexpected token ;", 3usize).at(";");
+        let fourth = located!("unexpected character '#'", 5usize);
+        let fifth = located!("unexpected token ;", 5usize).at(";");
+        let expected = format!("{first}\n{second}\n{third}\n{fourth}\n{fifth}");
 
-        assert_eq!(err.to_string(), format!("{first}\n{second}\n{third}"));
+        assert_eq!(err.to_string(), expected);
     }
 
     #[test]
@@ -1047,5 +1106,63 @@ mod tests {
         let err = Parser::new(source).expr(0).unwrap_err();
 
         assert_located::<StringError>(err, line, "invalid assignment target");
+    }
+
+    #[rstest]
+    #[case::empty("{}", vec![])]
+    #[case::mixed(
+        "{ var x; print 42; 1; }",
+        vec![
+            Stmt::new_var_decl(intern_str("x"), None),
+            Stmt::new_print(literal(42.0)),
+            Stmt::new_expr(literal(1.0)),
+        ]
+    )]
+    fn parse_block(#[case] source: &str, #[case] expected: Vec<Stmt>) {
+        let mut parser = Parser::new(source);
+        let brace = parser.consume(TokenKind::LEFT_BRACE).unwrap();
+        let stmt = parser.block(brace).unwrap();
+        let (_, body) = stmt.expect_block();
+
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn parse_nested_blocks() {
+        let ast = Parser::new("{ { 1; } 2; } 3;").program().unwrap();
+        let inner = Stmt::new_block(vec![Stmt::new_expr(literal(1.0))]);
+        let outer = Stmt::new_block(vec![inner, Stmt::new_expr(literal(2.0))]);
+        let expected = [outer, Stmt::new_expr(literal(3.0))];
+
+        assert_eq!(ast.body(), expected);
+    }
+
+    #[test]
+    fn block_records_source_lines() {
+        let mut parser = Parser::new("\n{\n42;\n}");
+        let brace = parser.consume(TokenKind::LEFT_BRACE).unwrap();
+        let stmt = parser.block(brace).unwrap();
+        let (id, body) = stmt.expect_block();
+
+        assert_eq!(parser.lines[&id], 2);
+        assert_eq!(parser.lines[&body[0].id()], 3);
+    }
+
+    #[test]
+    fn block_reports_missing_right_brace_after_syntax_error() {
+        let err = Parser::new("{ var x = ;").program().unwrap_err();
+        let first = located!("unexpected token ;", 1usize).at(";");
+        let second = located!("expected }}, found end of input", 1usize);
+
+        assert_eq!(err.to_string(), format!("{first}\n{second}"));
+    }
+
+    #[test]
+    fn block_continues_parsing_after_scanner_error() {
+        let err = Parser::new("{ @ 1 + * 2; }").program().unwrap_err();
+        let first = located!("unexpected character '@'", 1usize);
+        let second = located!("unexpected token *", 1usize).at("*");
+
+        assert_eq!(err.to_string(), format!("{first}\n{second}"));
     }
 }

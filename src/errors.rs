@@ -221,6 +221,12 @@ impl fmt::Display for ErrorGroup {
     }
 }
 
+impl From<color_eyre::Report> for ErrorGroup {
+    fn from(err: color_eyre::Report) -> Self {
+        Self(vec![err])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
