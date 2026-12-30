@@ -1,8 +1,9 @@
 use color_eyre::eyre::bail;
 
+use crate::alloc::stack::Stack;
 use crate::alloc::string::Str;
 use crate::ast::expr::{Expr, ExprKind, Op};
-use crate::ast::stmt::{Stmt, StmtKind};
+use crate::ast::stmt::{Stmt, StmtKind, VarStmt};
 use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
 use crate::opcode::OpCode;
@@ -14,14 +15,44 @@ pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
 }
 
 #[derive(Debug)]
+struct Local {
+    /// Name of the local variable
+    name: Str,
+    /// AST node ID of the local variable's declaration
+    decl_id: NodeId,
+    /// Scope depth at which the variable was declared
+    decl_depth: usize,
+}
+
+impl Local {
+    fn new(id: NodeId, var: &VarStmt, depth: usize) -> Self {
+        Self {
+            name: var.name,
+            decl_id: id,
+            decl_depth: depth,
+        }
+    }
+}
+
+#[derive(Debug)]
 struct Compiler<'ast, 'chunk> {
     ast: &'ast Ast,
     chunk: &'chunk mut Chunk,
+    /// All in-scope local variables
+    locals: Stack<Local, 256>,
+    /// Number of blocks currently enclosing the code being compiled.
+    /// It increments when entering a block and decrements when leaving one.
+    scope_depth: usize,
 }
 
 impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn new(ast: &'ast Ast, chunk: &'chunk mut Chunk) -> Self {
-        Self { ast, chunk }
+        Self {
+            ast,
+            chunk,
+            locals: Stack::new(),
+            scope_depth: 0,
+        }
     }
 
     fn compile(&mut self) -> color_eyre::Result<()> {
@@ -36,7 +67,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             StmtKind::Print(_) => self.print_stmt(stmt),
             StmtKind::Expr(_) => self.expr_stmt(stmt),
             StmtKind::VarDecl(_) => self.var_decl(stmt),
-            StmtKind::Block(_) => todo!("block statements"),
+            StmtKind::Block(_) => self.block(stmt),
         }
     }
 
@@ -58,15 +89,57 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
 
     fn var_decl(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, var) = stmt.expect_var();
-        let line = self.line(id);
 
+        self.declare(id, &var);
         match &var.init {
             Some(expr) => self.expr(expr),
-            None => self.emit_opcode(OpCode::OP_NIL, line),
+            None => self.emit_opcode(OpCode::OP_NIL, self.line(id)),
         };
-        self.emit_def_global(var.name, line);
+        self.define(id, &var);
 
         Ok(())
+    }
+
+    fn declare(&mut self, id: NodeId, var: &VarStmt) {
+        // Globals are implicitly declared when OP_DEFINE_GLOBAL adds
+        // their names and initializer values to the globals table.
+        if self.scope_depth == 0 {
+            return;
+        }
+        let local = Local::new(id, var, self.scope_depth);
+        self.locals.push(local);
+    }
+
+    fn define(&mut self, id: NodeId, var: &VarStmt) {
+        // The locals stack simulates the VM stack at compile time.
+        // Evaluating the initializer leaves its value in the stack slot
+        // assigned to the local at declaration, implicitly defining it.
+        if self.scope_depth > 0 {
+            return;
+        }
+        self.emit_def_global(var.name, self.line(id));
+    }
+
+    fn block(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+        let (_, body) = stmt.expect_block();
+
+        self.enter_block();
+        let result = body.iter().try_for_each(|s| self.stmt(s));
+        self.exit_block();
+
+        result
+    }
+
+    fn enter_block(&mut self) {
+        self.scope_depth += 1;
+    }
+
+    fn exit_block(&mut self) {
+        self.scope_depth -= 1;
+        while let Some(local) = self.locals.pop_if(|l| l.decl_depth > self.scope_depth) {
+            let line = self.ast.line(local.decl_id);
+            self.emit_opcode(OpCode::OP_POP, line);
+        }
     }
 
     fn expr(&mut self, expr: &Expr) {

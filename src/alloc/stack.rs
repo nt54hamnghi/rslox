@@ -74,6 +74,16 @@ impl<T, const N: usize> Stack<T, N> {
         Some(value)
     }
 
+    /// Pops the top value if it satisfies `pred`.
+    /// Returns `None` if the stack is empty.
+    pub fn pop_if(&mut self, pred: impl FnOnce(&T) -> bool) -> Option<T> {
+        if pred(self.peek(0)?) {
+            self.pop()
+        } else {
+            None
+        }
+    }
+
     /// Returns a reference to the value at `distance` from the top of the stack.
     ///
     /// A distance of `0` returns the top value, `1` returns the value directly
@@ -369,5 +379,28 @@ mod tests {
         drop(stack);
 
         assert_eq!(drops.get(), 1);
+    }
+
+    #[rstest]
+    #[case::matches(20, Some(20), &[10])]
+    #[case::only_lower_value_matches(10, None, &[10, 20])]
+    fn pop_if_pops_only_a_matching_top(
+        #[case] target: i32,
+        #[case] expected: Option<i32>,
+        #[case] remaining: &[i32],
+    ) {
+        let mut stack = Stack::<i32, 3>::new();
+        stack.push(10).unwrap();
+        stack.push(20).unwrap();
+
+        assert_eq!(stack.pop_if(|&value| value == target), expected);
+        assert_eq!(stack.as_slice(), remaining);
+    }
+
+    #[test]
+    fn pop_if_skips_predicate_when_empty() {
+        let mut stack = Stack::<i32, 3>::new();
+
+        assert_eq!(stack.pop_if(|_| unreachable!()), None);
     }
 }
