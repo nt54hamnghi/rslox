@@ -1,9 +1,9 @@
 use color_eyre::eyre::bail;
 
 use crate::alloc::string::Str;
-use crate::ast::Ast;
 use crate::ast::expr::{Expr, ExprKind, Op};
 use crate::ast::stmt::{Stmt, StmtKind};
+use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
 use crate::opcode::OpCode;
 use crate::value::Value;
@@ -43,7 +43,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn print_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
         let (id, expr) = stmt.expect_print();
         self.expr(expr);
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_opcode(OpCode::OP_PRINT, line);
         Ok(())
     }
@@ -51,14 +51,14 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn expr_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
         let (id, expr) = stmt.expect_expr();
         self.expr(expr);
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_opcode(OpCode::OP_POP, line);
         Ok(())
     }
 
     fn var_decl(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, var) = stmt.expect_var();
-        let line = self.ast.line(id);
+        let line = self.line(id);
 
         match &var.init {
             Some(expr) => self.expr(expr),
@@ -82,19 +82,19 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
 
     fn literal(&mut self, expr: &Expr) {
         let (id, value) = expr.expect_literal();
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_constant(*value, line);
     }
 
     fn var(&mut self, expr: &Expr) {
         let (id, name) = expr.expect_var();
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_get_global(name, line);
     }
 
     fn assign(&mut self, expr: &Expr) {
         let (id, assign) = expr.expect_assign();
-        let line = self.ast.line(id);
+        let line = self.line(id);
 
         self.expr(&assign.value);
         self.emit_set_global(assign.name, line);
@@ -109,7 +109,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         let (id, unary) = expr.expect_unary();
         self.expr(&unary.operand);
         let opcode = unary.op.try_into().unwrap();
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_opcode(opcode, line);
     }
 
@@ -118,13 +118,17 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         self.expr(&binary.left);
         self.expr(&binary.right);
         let opcode = binary.op.try_into().unwrap();
-        let line = self.ast.line(id);
+        let line = self.line(id);
         self.emit_opcode(opcode, line);
     }
 
     fn emit_byte(&mut self, byte: u8, line: usize) {
         debug_assert_ne!(line, 0);
         self.chunk.write_byte(byte, line);
+    }
+
+    fn line(&self, id: NodeId) -> usize {
+        self.ast.line(id)
     }
 
     fn emit_opcode(&mut self, opcode: OpCode, line: usize) {
