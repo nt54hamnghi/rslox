@@ -89,6 +89,7 @@ impl<T, const N: usize> Stack<T, N> {
         Ok(())
     }
 
+    /// Removes and returns the top value, or `None` if the stack is empty.
     pub fn pop(&mut self) -> Option<T> {
         if self.is_empty() {
             return None;
@@ -137,6 +138,13 @@ impl<T, const N: usize> Stack<T, N> {
         let value = unsafe { self.inner[self.top - 1 - distance].assume_init_ref() };
         Some(value)
     }
+
+    pub fn iter<'a>(&'a self) -> impl Iterator<Item = &'a T> {
+        StackIter {
+            inner: &self,
+            current: self.top - 1,
+        }
+    }
 }
 
 impl<T: Debug, const N: usize> Debug for Stack<T, N> {
@@ -168,6 +176,22 @@ impl<T, const N: usize> ops::Index<usize> for Stack<T, N> {
 impl<T, const N: usize> ops::IndexMut<usize> for Stack<T, N> {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         &mut self.as_mut_slice()[index]
+    }
+}
+
+#[derive(Debug)]
+pub struct StackIter<'a, T, const N: usize> {
+    inner: &'a Stack<T, N>,
+    current: usize,
+}
+
+impl<'a, T, const N: usize> Iterator for StackIter<'a, T, N> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let value = &self.inner[self.current];
+        self.current = self.current.checked_sub(1)?;
+        Some(value)
     }
 }
 
@@ -524,5 +548,37 @@ mod tests {
         stack.pop().unwrap();
 
         stack[1] = 30;
+    }
+
+    #[rstest]
+    #[case::single(&[10], &[10])]
+    #[case::full(&[10, 20, 30], &[30, 20, 10])]
+    fn iter_returns_values_in_lifo_order(#[case] values: &[i32], #[case] expected: &[i32]) {
+        let mut stack = Stack::<i32, 3>::new();
+        for &value in values {
+            stack.push(value).unwrap();
+        }
+
+        let out: Vec<_> = stack.iter().copied().collect();
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn iter_returns_live_values_after_pop() {
+        let mut stack = Stack::<i32, 3>::new();
+        for value in [10, 20, 30] {
+            stack.push(value).unwrap();
+        }
+        stack.pop();
+
+        let out: Vec<_> = stack.iter().copied().collect();
+        assert_eq!(out, [20, 10]);
+    }
+
+    #[test]
+    fn iter_returns_none_when_empty() {
+        let stack = Stack::<i32, 3>::new();
+
+        assert_eq!(stack.iter().next(), None);
     }
 }
