@@ -2,7 +2,7 @@ use color_eyre::eyre::bail;
 
 use crate::alloc::stack::Stack;
 use crate::alloc::string::Str;
-use crate::ast::expr::{Expr, ExprKind, Op};
+use crate::ast::expr::{AssignExpr, Expr, ExprKind, Op};
 use crate::ast::stmt::{Stmt, StmtKind, VarStmt};
 use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
@@ -162,15 +162,27 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn var(&mut self, expr: &Expr) {
         let (id, name) = expr.expect_var();
         let line = self.line(id);
-        self.emit_get_global(name, line);
+
+        match self.resolve(name) {
+            Some(slot) => self.emit_instruction(OpCode::OP_GET_LOCAL, &[slot as u8], line),
+            None => self.emit_get_global(name, line),
+        }
     }
 
     fn assign(&mut self, expr: &Expr) {
-        let (id, assign) = expr.expect_assign();
+        let (id, AssignExpr { name, value }) = expr.expect_assign();
         let line = self.line(id);
 
-        self.expr(&assign.value);
-        self.emit_set_global(assign.name, line);
+        self.expr(value);
+
+        match self.resolve(*name) {
+            Some(slot) => self.emit_instruction(OpCode::OP_SET_LOCAL, &[slot as u8], line),
+            None => self.emit_set_global(*name, line),
+        }
+    }
+
+    fn resolve(&self, name: Str) -> Option<usize> {
+        self.locals.as_slice().iter().rposition(|l| l.name == name)
     }
 
     fn grouping(&mut self, expr: &Expr) {
@@ -195,17 +207,29 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         self.emit_opcode(opcode, line);
     }
 
+    fn line(&self, id: NodeId) -> usize {
+        self.ast.line(id)
+    }
+
     fn emit_byte(&mut self, byte: u8, line: usize) {
         debug_assert_ne!(line, 0);
         self.chunk.write_byte(byte, line);
     }
 
-    fn line(&self, id: NodeId) -> usize {
-        self.ast.line(id)
+    fn emit_bytes(&mut self, bytes: &[u8], line: usize) {
+        debug_assert_ne!(line, 0);
+        for byte in bytes {
+            self.chunk.write_byte(*byte, line);
+        }
     }
 
     fn emit_opcode(&mut self, opcode: OpCode, line: usize) {
         self.emit_byte(opcode as u8, line);
+    }
+
+    fn emit_instruction(&mut self, opcode: OpCode, operands: &[u8], line: usize) {
+        self.emit_opcode(opcode, line);
+        self.emit_bytes(operands, line);
     }
 
     fn emit_constant(&mut self, value: Value, line: usize) {
@@ -264,6 +288,13 @@ mod tests {
     use rstest::rstest;
 
     impl Compiler<'_, '_> {
+        fn compile_program(source: &str) -> Chunk {
+            let ast = parse(source).unwrap();
+            let mut chunk = Chunk::new();
+            compile(&ast, &mut chunk).unwrap();
+            chunk
+        }
+
         fn compile_expr(source: &str) -> Chunk {
             let (expr, lines) = parse_expr(source).unwrap();
             let ast = Ast::new(Vec::new(), lines);
@@ -534,13 +565,148 @@ mod tests {
         assert_eq!(chunk.code(), expected);
     }
 
-    #[test]
-    fn compile_preserves_assignment_and_value_lines() {
-        let chunk = Compiler::compile_expr("x\n=\n42");
+    #[rstest]
+    #[case::global("x\n=\n42;", 0, 2, 3)]
+    #[case::local("{ var a;\na\n=\na; }", 1, 3, 4)]
+    fn compile_preserves_assignment_and_value_lines(
+        #[case] source: &str,
+        #[case] offset: usize,
+        #[case] assign_line: usize,
+        #[case] value_line: usize,
+    ) {
+        let chunk = Compiler::compile_program(source);
 
-        assert_eq!(chunk.get_line(0), 3);
-        assert_eq!(chunk.get_line(1), 3);
-        assert_eq!(chunk.get_line(2), 2);
-        assert_eq!(chunk.get_line(3), 2);
+        assert_eq!(chunk.get_line(offset), value_line);
+        assert_eq!(chunk.get_line(offset + 1), value_line);
+        assert_eq!(chunk.get_line(offset + 2), assign_line);
+        assert_eq!(chunk.get_line(offset + 3), assign_line);
+    }
+
+    #[test]
+    fn local_reads_use_the_declared_slots() {
+        let chunk = Compiler::compile_program("{ var a; var b; a; b; }");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_NIL as u8,
+            OP_GET_LOCAL as u8,
+            0,
+            OP_POP as u8,
+            OP_GET_LOCAL as u8,
+            1,
+            OP_POP as u8,
+            OP_POP as u8,
+            OP_POP as u8,
+        ];
+        assert!(chunk.globals().is_empty());
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn local_assignment_uses_the_declared_slot() {
+        let chunk = Compiler::compile_program("{ var a; var b; b = 42; }");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_NIL as u8,
+            OP_CONST as u8,
+            0,
+            OP_SET_LOCAL as u8,
+            1,
+            OP_POP as u8,
+            OP_POP as u8,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn inner_block_resolves_enclosing_locals() {
+        let chunk = Compiler::compile_program("{ var a; { var b; a = b; } }");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_NIL as u8,
+            OP_GET_LOCAL as u8,
+            1,
+            OP_SET_LOCAL as u8,
+            0,
+            OP_POP as u8,
+            OP_POP as u8,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn local_reads_resolve_the_innermost_declaration() {
+        let chunk = Compiler::compile_program("{ var a; { var a; a; } a; }");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_NIL as u8,
+            OP_GET_LOCAL as u8,
+            1,
+            OP_POP as u8,
+            OP_POP as u8,
+            OP_GET_LOCAL as u8,
+            0,
+            OP_POP as u8,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn unresolved_names_in_a_block_use_globals() {
+        let chunk = Compiler::compile_program("{ var a; x = a; a = x; }");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_GET_LOCAL as u8,
+            0,
+            OP_SET_GLOBAL as u8,
+            0,
+            OP_POP as u8,
+            OP_GET_GLOBAL as u8,
+            0,
+            OP_SET_LOCAL as u8,
+            0,
+            OP_POP as u8,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("x")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn out_of_scope_names_resolve_to_globals() {
+        let chunk = Compiler::compile_program("{ var a; } a;");
+
+        let expected = [
+            OP_NIL as u8,
+            OP_POP as u8,
+            OP_GET_GLOBAL as u8,
+            0,
+            OP_POP as u8,
+        ];
+        assert_eq!(chunk.globals(), &[intern_str("a")]);
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn local_read_accepts_the_largest_slot() {
+        let mut source = String::from("{");
+        for i in 0..256 {
+            source.push_str(&format!("var a{i};"));
+        }
+        source.push_str("a255; }");
+        let chunk = Compiler::compile_program(&source);
+
+        let mut expected = vec![OP_NIL as u8; 256];
+        expected.extend([OP_GET_LOCAL as u8, 255, OP_POP as u8]);
+        expected.extend([OP_POP as u8; 256]);
+        assert_eq!(chunk.code(), &expected);
     }
 }

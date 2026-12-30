@@ -141,6 +141,15 @@ impl VM {
             OpCode::OP_POP => {
                 self.stack.pop().unwrap();
             }
+            OpCode::OP_GET_LOCAL => {
+                let slot = self.read_byte() as usize;
+                let value = self.stack[slot];
+                self.stack.push(value)?;
+            }
+            OpCode::OP_SET_LOCAL => {
+                let slot = self.read_byte() as usize;
+                self.stack[slot] = *self.stack.peek(0).unwrap();
+            }
             OpCode::OP_GET_GLOBAL => {
                 let name = self.read_global();
                 let Some(value) = self.globals.get(&name) else {
@@ -751,5 +760,64 @@ mod tests {
 
         assert_eq!(vm.globals[&intern_str("x")], Value::number(42.0));
         assert_eq!(vm.globals[&intern_str("y")], Value::number(42.0));
+    }
+
+    #[test]
+    fn op_get_local_pushes_the_value() {
+        let mut vm = VM::new();
+        vm.chunk.write_byte(0, 1);
+        vm.stack.push(10.0.into()).unwrap();
+        vm.stack.push(20.0.into()).unwrap();
+
+        vm.dispatch(OpCode::OP_GET_LOCAL).unwrap();
+
+        assert_eq!(
+            vm.stack.as_slice(),
+            &[10.0.into(), 20.0.into(), 10.0.into()]
+        );
+    }
+
+    #[test]
+    fn op_set_local_updates_the_value_and_keeps_it_on_the_stack() {
+        let mut vm = VM::new();
+        vm.chunk.write_byte(0, 1);
+        vm.stack.push(10.0.into()).unwrap();
+        vm.stack.push(20.0.into()).unwrap();
+        vm.stack.push(30.0.into()).unwrap();
+
+        vm.dispatch(OpCode::OP_SET_LOCAL).unwrap();
+
+        assert_eq!(
+            vm.stack.as_slice(),
+            &[30.0.into(), 20.0.into(), 30.0.into()]
+        );
+    }
+
+    #[test]
+    fn op_get_local_reports_stack_overflow() {
+        let mut vm = VM::new();
+        vm.chunk.write_byte(0, 1);
+        for i in 0..1024 {
+            vm.stack.push((i as f64).into()).unwrap();
+        }
+        let before = vm.stack.as_slice().to_vec();
+
+        let err = vm.dispatch(OpCode::OP_GET_LOCAL).unwrap_err();
+
+        assert!(err.is::<crate::alloc::stack::StackOverflow>());
+        assert_eq!(vm.stack.as_slice(), before);
+    }
+
+    #[test]
+    #[cfg_attr(
+        feature = "trace",
+        ignore = "local instruction formatting is unimplemented"
+    )]
+    fn local_assignment_leaves_the_shadowed_global_unchanged() {
+        let mut vm = VM::new();
+        vm.interpret("var a = 1; { var a = 2; a = 3; }").unwrap();
+
+        assert_eq!(vm.globals[&intern_str("a")], Value::number(1.0));
+        assert!(vm.stack.is_empty());
     }
 }

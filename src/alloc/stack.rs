@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 use std::mem::MaybeUninit;
+use std::ops;
 use std::slice;
 
 // Representation invariants:
@@ -23,15 +24,47 @@ impl<T, const N: usize> Stack<T, N> {
         }
     }
 
+    /// Returns the values on the stack as a slice, ordered from bottom to top.
     pub fn as_slice(&self) -> &[T] {
         debug_assert!(self.top <= N);
         // SAFETY:
-        // `MaybeUninit<T>` has the same size and alignment as `T`, and
-        // every slot below `top` contains an initialized `T`.
+        // `inner.as_ptr()` is non-null and properly aligned, even when
+        // `N == 0` or `T` is a ZST. Casting preserves alignment because
+        // `MaybeUninit<T>` has the same size and alignment as `T`.
         //
-        // The returned slice borrows `self`, so the memory cannot be
-        // mutated/dropped while the slice is alive.
-        unsafe { slice::from_raw_parts(self.inner.as_ptr().cast(), self.top) }
+        // By invariant 1, `top <= N`, so the entire slice fits within
+        // a single array allocation. By invariant 2, every slot in
+        // `inner[..top]` contains an initialized `T`.
+        //
+        // The returned slice borrows `self` for its entire lifetime,
+        // preventing the array from being dropped or its contents
+        // from being mutated except through `UnsafeCell`.
+        let ptr = self.inner.as_ptr().cast();
+        unsafe { slice::from_raw_parts(ptr, self.top) }
+    }
+
+    /// Returns the values on the stack as a mutable slice, ordered from bottom to top.
+    ///
+    /// This gives direct, exclusive access to the initialized part of the backing
+    /// array. Reordering values is memory-safe, but it changes the order in which
+    /// [`pop`](Self::pop) returns them. For example, reversing the slice makes the
+    /// bottom value the next one popped.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        debug_assert!(self.top <= N);
+        // SAFETY:
+        // `inner.as_mut_ptr()` is non-null and properly aligned, even when
+        // `N == 0` or `T` is a ZST. Casting preserves alignment because
+        // `MaybeUninit<T>` has the same size and alignment as `T`.
+        //
+        // By invariant 1, `top <= N`, so the entire slice fits within
+        // a single array allocation. By invariant 2, every slot in
+        // `inner[..top]` contains an initialized `T`.
+        //
+        // The returned slice exclusively borrows `self` for its entire
+        // lifetime, preventing the array from being dropped or its
+        // contents from being accessed through any other reference.
+        let ptr = self.inner.as_mut_ptr().cast();
+        unsafe { slice::from_raw_parts_mut(ptr, self.top) }
     }
 
     pub fn len(&self) -> usize {
@@ -86,9 +119,12 @@ impl<T, const N: usize> Stack<T, N> {
 
     /// Returns a reference to the value at `distance` from the top of the stack.
     ///
-    /// A distance of `0` returns the top value, `1` returns the value directly
-    /// below it, and so on. Returns `None` if `distance` is outside the stack's
-    /// initialized values.
+    /// `peek` counts from the top, while indexing counts from the bottom.
+    /// For a stack containing `[10, 20, 30]`, `stack.peek(0)` returns `Some(&30)`
+    /// and `stack[0]` is `10`.
+    ///
+    /// If `distance >= self.len()`, `peek` returns `None`. Indexing out of
+    /// bounds panics.
     #[allow(unused)]
     pub fn peek(&self, distance: usize) -> Option<&T> {
         if distance >= self.len() {
@@ -121,6 +157,20 @@ impl<T, const N: usize> Drop for Stack<T, N> {
     }
 }
 
+impl<T, const N: usize> ops::Index<usize> for Stack<T, N> {
+    type Output = T;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.as_slice()[index]
+    }
+}
+
+impl<T, const N: usize> ops::IndexMut<usize> for Stack<T, N> {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.as_mut_slice()[index]
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("stack overflow: exceeded capacity of {0} values")]
 pub struct StackOverflow(usize);
@@ -135,10 +185,11 @@ mod tests {
 
     #[test]
     fn new_stack_is_empty() {
-        let stack = Stack::<i32, 3>::new();
+        let mut stack = Stack::<i32, 3>::new();
 
         assert_eq!(stack.len(), 0);
         assert!(stack.is_empty());
+        assert_eq!(stack.as_mut_slice(), &[]);
     }
 
     #[rstest]
@@ -181,6 +232,7 @@ mod tests {
         assert_eq!(stack.len(), 0);
         assert_eq!(stack.pop(), None);
         assert_eq!(stack.as_slice(), &[]);
+        assert_eq!(stack.as_mut_slice(), &[]);
     }
 
     #[rstest]
@@ -402,5 +454,75 @@ mod tests {
         let mut stack = Stack::<i32, 3>::new();
 
         assert_eq!(stack.pop_if(|_| unreachable!()), None);
+    }
+
+    #[test]
+    fn as_mut_slice_excludes_popped_values() {
+        let mut stack = Stack::<i32, 3>::new();
+        for value in [10, 20, 30] {
+            stack.push(value).unwrap();
+        }
+        stack.pop().unwrap();
+
+        assert_eq!(stack.as_mut_slice(), &[10, 20]);
+    }
+
+    #[test]
+    fn as_mut_slice_reorders_values_in_place() {
+        let mut stack = Stack::<i32, 3>::new();
+        stack.push(10).unwrap();
+        stack.push(20).unwrap();
+
+        stack.as_mut_slice().reverse();
+
+        assert_eq!(stack.pop(), Some(10));
+        assert_eq!(stack.pop(), Some(20));
+    }
+
+    #[rstest]
+    #[case::bottom(0, 10)]
+    #[case::middle(1, 20)]
+    #[case::top(2, 30)]
+    fn index_counts_from_the_bottom(#[case] index: usize, #[case] expected: i32) {
+        let mut stack = Stack::<i32, 3>::new();
+        for value in [10, 20, 30] {
+            stack.push(value).unwrap();
+        }
+
+        assert_eq!(stack[index], expected);
+    }
+
+    #[test]
+    fn index_mut_updates_the_selected_slot() {
+        let mut stack = Stack::<i32, 3>::new();
+        for value in [10, 20, 30] {
+            stack.push(value).unwrap();
+        }
+
+        stack[0] = 40;
+
+        assert_eq!(stack.as_slice(), &[40, 20, 30]);
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn index_panics_on_a_popped_slot() {
+        let mut stack = Stack::<i32, 3>::new();
+        stack.push(10).unwrap();
+        stack.push(20).unwrap();
+        stack.pop().unwrap();
+
+        let _ = stack[1];
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn index_mut_panics_on_a_popped_slot() {
+        let mut stack = Stack::<i32, 3>::new();
+        stack.push(10).unwrap();
+        stack.push(20).unwrap();
+        stack.pop().unwrap();
+
+        stack[1] = 30;
     }
 }

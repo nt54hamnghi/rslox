@@ -177,6 +177,7 @@ impl Chunk {
 
     fn format_instruction(&self, offset: usize, opcode: OpCode) -> String {
         match opcode {
+            OpCode::OP_GET_LOCAL | OpCode::OP_SET_LOCAL => todo!(),
             OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL | OpCode::OP_SET_GLOBAL => {
                 let index = self.code[offset + 1] as usize;
                 let name = self.globals[index];
@@ -245,7 +246,9 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
             OpCode::OP_CONST
             | OpCode::OP_DEF_GLOBAL
             | OpCode::OP_GET_GLOBAL
-            | OpCode::OP_SET_GLOBAL => {
+            | OpCode::OP_SET_GLOBAL
+            | OpCode::OP_GET_LOCAL
+            | OpCode::OP_SET_LOCAL => {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
@@ -611,12 +614,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::define(OpCode::OP_DEF_GLOBAL)]
-    #[case::get(OpCode::OP_GET_GLOBAL)]
-    #[case::set(OpCode::OP_SET_GLOBAL)]
-    fn iterator_skips_the_global_name_operand(#[case] opcode: OpCode) {
+    #[case::define_global(OpCode::OP_DEF_GLOBAL)]
+    #[case::get_global(OpCode::OP_GET_GLOBAL)]
+    #[case::set_global(OpCode::OP_SET_GLOBAL)]
+    #[case::get_local(OpCode::OP_GET_LOCAL)]
+    #[case::set_local(OpCode::OP_SET_LOCAL)]
+    fn iterator_skips_the_variable_operand(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
-        chunk.write_global(opcode, intern_str("x"), 1);
+        chunk.write_opcode(opcode, 1);
+        chunk.write_byte(0, 1);
         chunk.write_opcode(OpCode::OP_RET, 2);
 
         let items: Vec<_> = chunk.iter().collect();
