@@ -23,6 +23,8 @@ struct Local {
     decl_id: NodeId,
     /// Scope depth at which the variable was declared
     decl_depth: usize,
+    /// Whether the initializer has finished compiling
+    is_defined: bool,
 }
 
 impl Local {
@@ -31,6 +33,7 @@ impl Local {
             name: var.name,
             decl_id: id,
             decl_depth: depth,
+            is_defined: false,
         }
     }
 }
@@ -72,17 +75,17 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         }
     }
 
-    fn print_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
+    fn print_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, expr) = stmt.expect_print();
-        self.expr(expr);
+        self.expr(expr)?;
         let line = self.line(id);
         self.emit_opcode(OpCode::OP_PRINT, line);
         Ok(())
     }
 
-    fn expr_stmt(&mut self, stmt: &Stmt) -> Result<(), color_eyre::eyre::Error> {
+    fn expr_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, expr) = stmt.expect_expr();
-        self.expr(expr);
+        self.expr(expr)?;
         let line = self.line(id);
         self.emit_opcode(OpCode::OP_POP, line);
         Ok(())
@@ -93,10 +96,10 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
 
         self.declare(id, var)?;
         match &var.init {
-            Some(expr) => self.expr(expr),
+            Some(expr) => self.expr(expr)?,
             None => self.emit_opcode(OpCode::OP_NIL, self.line(id)),
         };
-        self.define(id, &var);
+        self.define(id, var);
 
         Ok(())
     }
@@ -133,6 +136,8 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         // Evaluating the initializer leaves its value in the stack slot
         // assigned to the local at declaration, implicitly defining it.
         if self.scope_depth > 0 {
+            let local = self.locals.as_mut_slice().last_mut().unwrap();
+            local.is_defined = true;
             return;
         }
         self.emit_def_global(var.name, self.line(id));
@@ -160,15 +165,16 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         }
     }
 
-    fn expr(&mut self, expr: &Expr) {
+    fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         match expr.kind() {
             ExprKind::Literal(_) => self.literal(expr),
-            ExprKind::Var(_) => self.var(expr),
-            ExprKind::Assign(_) => self.assign(expr),
-            ExprKind::Grouping(_) => self.grouping(expr),
-            ExprKind::Unary(_) => self.unary(expr),
-            ExprKind::Binary(_) => self.binary(expr),
+            ExprKind::Var(_) => self.var(expr)?,
+            ExprKind::Assign(_) => self.assign(expr)?,
+            ExprKind::Grouping(_) => self.grouping(expr)?,
+            ExprKind::Unary(_) => self.unary(expr)?,
+            ExprKind::Binary(_) => self.binary(expr)?,
         }
+        Ok(())
     }
 
     fn literal(&mut self, expr: &Expr) {
@@ -177,52 +183,68 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         self.emit_constant(*value, line);
     }
 
-    fn var(&mut self, expr: &Expr) {
+    fn var(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         let (id, name) = expr.expect_var();
         let line = self.line(id);
 
-        match self.resolve(name) {
+        match self.resolve(name)? {
             Some(slot) => self.emit_instruction(OpCode::OP_GET_LOCAL, &[slot as u8], line),
             None => self.emit_get_global(name, line),
         }
+        Ok(())
     }
 
-    fn assign(&mut self, expr: &Expr) {
+    fn assign(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         let (id, AssignExpr { name, value }) = expr.expect_assign();
         let line = self.line(id);
 
-        self.expr(value);
+        self.expr(value)?;
 
-        match self.resolve(*name) {
+        match self.resolve(*name)? {
             Some(slot) => self.emit_instruction(OpCode::OP_SET_LOCAL, &[slot as u8], line),
             None => self.emit_set_global(*name, line),
         }
+        Ok(())
     }
 
-    fn resolve(&self, name: Str) -> Option<usize> {
-        self.locals.as_slice().iter().rposition(|l| l.name == name)
+    fn resolve(&self, name: Str) -> color_eyre::Result<Option<usize>> {
+        let Some(slot) = self.locals.as_slice().iter().rposition(|l| l.name == name) else {
+            return Ok(None);
+        };
+
+        let local = &self.locals[slot];
+        if !local.is_defined {
+            let line = self.line(local.decl_id);
+            bail!(
+                located!("cannot use a local variable in its own initializer", line)
+                    .at(name.to_string())
+            );
+        }
+        Ok(Some(slot))
     }
 
-    fn grouping(&mut self, expr: &Expr) {
+    fn grouping(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         let (_, grp) = expr.expect_grouping();
         self.expr(&grp.expr)
     }
 
-    fn unary(&mut self, expr: &Expr) {
+    fn unary(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         let (id, unary) = expr.expect_unary();
-        self.expr(&unary.operand);
+        self.expr(&unary.operand)?;
         let opcode = unary.op.try_into().unwrap();
         let line = self.line(id);
         self.emit_opcode(opcode, line);
+        Ok(())
     }
 
-    fn binary(&mut self, expr: &Expr) {
+    fn binary(&mut self, expr: &Expr) -> color_eyre::Result<()> {
         let (id, binary) = expr.expect_binary();
-        self.expr(&binary.left);
-        self.expr(&binary.right);
+        self.expr(&binary.left)?;
+        self.expr(&binary.right)?;
         let opcode = binary.op.try_into().unwrap();
         let line = self.line(id);
         self.emit_opcode(opcode, line);
+        Ok(())
     }
 
     fn line(&self, id: NodeId) -> usize {
@@ -318,7 +340,7 @@ mod tests {
             let ast = Ast::new(Vec::new(), lines);
             let mut chunk = Chunk::new();
             let mut compiler = Compiler::new(&ast, &mut chunk);
-            compiler.expr(&expr);
+            compiler.expr(&expr).unwrap();
             chunk
         }
     }
@@ -751,6 +773,20 @@ mod tests {
         let mut chunk = Chunk::new();
         let err = compile(&ast, &mut chunk).unwrap_err();
         let expected = located!("too many local variables (maximum 256)", 2usize).at("a256");
+
+        assert_eq!(err.to_string(), expected.to_string());
+    }
+
+    #[rstest]
+    #[case::read("{ var a =\na; }", 1)]
+    #[case::assignment("{ var a =\na = 1; }", 1)]
+    #[case::nested_expression("{ var a = 1 +\n(-a); }", 1)]
+    #[case::shadowed_local("{ var a = 1; {\nvar a =\na; } }", 2)]
+    fn compile_rejects_local_use_in_its_own_initializer(#[case] source: &str, #[case] line: usize) {
+        let ast = parse(source).unwrap();
+        let mut chunk = Chunk::new();
+        let err = compile(&ast, &mut chunk).unwrap_err();
+        let expected = located!("cannot use a local variable in its own initializer", line).at("a");
 
         assert_eq!(err.to_string(), expected.to_string());
     }
