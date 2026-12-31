@@ -6,6 +6,7 @@ use crate::ast::expr::{AssignExpr, Expr, ExprKind, Op};
 use crate::ast::stmt::{Stmt, StmtKind, VarStmt};
 use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
+use crate::errors::located;
 use crate::opcode::OpCode;
 use crate::value::Value;
 
@@ -90,7 +91,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn var_decl(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
         let (id, var) = stmt.expect_var();
 
-        self.declare(id, &var);
+        self.declare(id, var)?;
         match &var.init {
             Some(expr) => self.expr(expr),
             None => self.emit_opcode(OpCode::OP_NIL, self.line(id)),
@@ -100,14 +101,28 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         Ok(())
     }
 
-    fn declare(&mut self, id: NodeId, var: &VarStmt) {
+    fn declare(&mut self, id: NodeId, var: &VarStmt) -> color_eyre::Result<()> {
         // Globals are implicitly declared when OP_DEFINE_GLOBAL adds
         // their names and initializer values to the globals table.
         if self.scope_depth == 0 {
-            return;
+            return Ok(());
         }
+
+        for local in self.locals.iter() {
+            if local.decl_depth != self.scope_depth {
+                break;
+            }
+            if local.name == var.name {
+                bail!(
+                    located!("variable already declared in this scope", self.line(id))
+                        .at(var.name.to_string())
+                );
+            }
+        }
+
         let local = Local::new(id, var, self.scope_depth);
-        self.locals.push(local);
+        self.locals.push(local)?;
+        Ok(())
     }
 
     fn define(&mut self, id: NodeId, var: &VarStmt) {
@@ -708,5 +723,17 @@ mod tests {
         expected.extend([OP_GET_LOCAL as u8, 255, OP_POP as u8]);
         expected.extend([OP_POP as u8; 256]);
         assert_eq!(chunk.code(), &expected);
+    }
+
+    #[rstest]
+    #[case::adjacent("{ var a;\nvar a; }")]
+    #[case::intervening_local("{ var a; var b;\nvar a; }")]
+    fn compile_rejects_duplicate_locals_in_the_same_scope(#[case] source: &str) {
+        let ast = parse(source).unwrap();
+        let mut chunk = Chunk::new();
+        let err = compile(&ast, &mut chunk).unwrap_err();
+        let expected = located!("variable already declared in this scope", 2usize).at("a");
+
+        assert_eq!(err.to_string(), expected.to_string());
     }
 }

@@ -141,8 +141,8 @@ impl<T, const N: usize> Stack<T, N> {
 
     pub fn iter<'a>(&'a self) -> impl Iterator<Item = &'a T> {
         StackIter {
-            inner: &self,
-            current: self.top - 1,
+            inner: self,
+            current: self.top,
         }
     }
 }
@@ -189,9 +189,8 @@ impl<'a, T, const N: usize> Iterator for StackIter<'a, T, N> {
     type Item = &'a T;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let value = &self.inner[self.current];
         self.current = self.current.checked_sub(1)?;
-        Some(value)
+        Some(&self.inner[self.current])
     }
 }
 
