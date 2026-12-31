@@ -121,7 +121,10 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         }
 
         let local = Local::new(id, var, self.scope_depth);
-        self.locals.push(local)?;
+        self.locals.push(local).map_err(|_| {
+            located!("too many local variables (maximum 256)", self.line(id))
+                .at(var.name.to_string())
+        })?;
         Ok(())
     }
 
@@ -733,6 +736,21 @@ mod tests {
         let mut chunk = Chunk::new();
         let err = compile(&ast, &mut chunk).unwrap_err();
         let expected = located!("variable already declared in this scope", 2usize).at("a");
+
+        assert_eq!(err.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn compile_rejects_more_than_256_locals() {
+        let mut source = String::from("{");
+        for i in 0..256 {
+            source.push_str(&format!("var a{i};"));
+        }
+        source.push_str("\nvar a256; }");
+        let ast = parse(&source).unwrap();
+        let mut chunk = Chunk::new();
+        let err = compile(&ast, &mut chunk).unwrap_err();
+        let expected = located!("too many local variables (maximum 256)", 2usize).at("a256");
 
         assert_eq!(err.to_string(), expected.to_string());
     }
