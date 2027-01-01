@@ -72,7 +72,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             StmtKind::Expr(_) => self.expr_stmt(stmt),
             StmtKind::VarDecl(_) => self.var_decl(stmt),
             StmtKind::Block(_) => self.block(stmt),
-            StmtKind::If(_) => todo!(),
+            StmtKind::If(_) => self.if_stmt(stmt),
         }
     }
 
@@ -164,6 +164,11 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             let line = self.ast.line(local.decl_id);
             self.emit_opcode(OpCode::OP_POP, line);
         }
+    }
+
+    fn if_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
+        let (id, if_stmt) = stmt.expect_if();
+        todo!()
     }
 
     fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {

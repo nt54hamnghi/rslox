@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::alloc::heap::Heap;
 use crate::alloc::stack::Stack;
 use crate::alloc::string::Str;
-use crate::chunk::{Chunk, decode_u24_le};
+use crate::chunk::{Chunk, decode_u16_le};
 use crate::compiler::compile;
 use crate::errors::{Error, LocationContext, located};
 use crate::opcode::OpCode;
@@ -60,15 +60,9 @@ impl VM {
         self.chunk.values()[idx]
     }
 
-    /// Returns the constant value whose index is represented by three bytes
-    /// starting at the instruction pointer, then advances the pointer pass
-    /// the three bytes.
-    fn read_constant_24(&mut self) -> Value {
-        let mut bytes = [0u8; 3];
-        for b in &mut bytes {
-            *b = self.read_byte();
-        }
-        let idx = decode_u24_le(&bytes);
+    /// Reads a little-endian constant index and advances the instruction pointer by two bytes.
+    fn read_constant_16(&mut self) -> Value {
+        let idx = decode_u16_le(&[self.read_byte(), self.read_byte()]);
         self.chunk.values()[idx]
     }
 
@@ -134,8 +128,8 @@ impl VM {
                 let constant = self.read_constant();
                 self.stack.push(constant)?;
             }
-            OpCode::OP_CONST_24 => {
-                let constant = self.read_constant_24();
+            OpCode::OP_CONST_16 => {
+                let constant = self.read_constant_16();
                 self.stack.push(constant)?;
             }
             OpCode::OP_POP => {
@@ -293,18 +287,21 @@ mod tests {
     }
 
     #[rstest]
-    #[case(0, 1.5)]
-    #[case(1, -2.0)]
-    fn read_constant_24_returns_value(#[case] index: u8, #[case] expected: f64) {
+    #[case::first_wide_index(256, [0x00, 0x01])]
+    #[case::both_bytes_set(0x01_02, [0x02, 0x01])]
+    #[case::largest_index(0xff_ff, [0xff, 0xff])]
+    fn read_constant_16_returns_value(#[case] index: usize, #[case] bytes: [u8; 2]) {
         let mut vm = VM::new();
-        vm.chunk.add_constant((1.5).into());
-        vm.chunk.add_constant((-2.0).into());
-        vm.chunk.write_byte(index, 1);
-        vm.chunk.write_byte(0, 1);
-        vm.chunk.write_byte(0, 1);
+        for _ in 0..index {
+            vm.chunk.add_constant(Value::nil);
+        }
+        vm.chunk.add_constant(1.5.into());
+        for byte in bytes {
+            vm.chunk.write_byte(byte, 1);
+        }
 
-        assert_eq!(vm.read_constant_24(), expected.into());
-        assert_eq!(vm.ip, 3);
+        assert_eq!(vm.read_constant_16(), 1.5.into());
+        assert_eq!(vm.ip, 2);
     }
 
     #[rstest]
@@ -334,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn op_constant_24_pushes_constant() {
+    fn op_constant_16_pushes_constant() {
         let mut vm = VM::new();
         for _ in 0..256 {
             vm.chunk.add_constant(Value::nil);

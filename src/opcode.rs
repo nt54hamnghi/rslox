@@ -7,8 +7,8 @@ use derive_more::{Display, TryFrom};
 pub enum OpCode {
     /// Load a constant using a 8-bit index.
     OP_CONST,
-    /// Load a constant using a 24-bit index.
-    OP_CONST_24,
+    /// Load a constant using a 16-bit index.
+    OP_CONST_16,
     OP_NIL,
     OP_TRUE,
     OP_FALSE,

@@ -59,17 +59,15 @@ impl Chunk {
     /// Adds a value to the constant table and writes an instruction to load it.
     ///
     /// If the value's index fits in 8 bits, it is encoded as a one-byte operand
-    /// using `OP_CONST`. If it fits in 24 bits, it is encoded as a three-byte
-    /// little-endian operand using `OP_CONST_24`.
+    /// using `OP_CONST`. If it fits in 16 bits, it is encoded as a two-byte
+    /// little-endian operand using `OP_CONST_16`.
     ///
     /// Records `line` for the opcode and all operand bytes.
     ///
     /// # Panics
     ///
-    /// Panics if the index into the constant table does not fit in 24 bits.
+    /// Panics if the index into the constant table does not fit in 16 bits.
     pub fn write_constant(&mut self, value: Value, line: usize) {
-        assert!(self.consts.len() < 2usize.pow(24));
-
         let idx = self.add_constant(value);
 
         if let Ok(byte) = u8::try_from(idx) {
@@ -78,15 +76,19 @@ impl Chunk {
             return;
         }
 
-        self.write_opcode(OpCode::OP_CONST_24, line);
-        let bytes = idx.to_le_bytes();
-        for b in &bytes[0..3] {
-            self.write_byte(*b, line);
+        self.write_opcode(OpCode::OP_CONST_16, line);
+        for byte in (idx as u16).to_le_bytes() {
+            self.write_byte(byte, line);
         }
     }
 
     /// Adds a value to the constant table and returns its index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the table already contains 65,536 constants.
     pub fn add_constant(&mut self, value: Value) -> usize {
+        assert!(self.consts.len() < 2usize.pow(16));
         self.consts.push(value);
         self.consts.len() - 1
     }
@@ -188,9 +190,9 @@ impl Chunk {
                 let value = self.consts[index];
                 format!("{:<18} {index:>4} {value:?}", opcode.to_string())
             }
-            OpCode::OP_CONST_24 => {
-                let bytes = &self.code[offset + 1..=offset + 3];
-                let index = decode_u24_le(bytes);
+            OpCode::OP_CONST_16 => {
+                let bytes = &self.code[offset + 1..=offset + 2];
+                let index = decode_u16_le(bytes);
                 let value = self.consts[index];
                 format!("{:<18} {index:>4} {value:?}", opcode.to_string())
             }
@@ -252,8 +254,8 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
-            OpCode::OP_CONST_24 => {
-                self.offset = offset + 4;
+            OpCode::OP_CONST_16 => {
+                self.offset = offset + 3;
                 Some((offset, opcode))
             }
             OpCode::OP_NIL
@@ -281,14 +283,14 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
     }
 }
 
-/// Reads a 24-bit unsigned integer from three little-endian bytes.
+/// Reads a 16-bit unsigned integer from two little-endian bytes.
 ///
 /// # Panics
 ///
-/// Panics if `bytes` does not contain exactly three bytes.
-pub fn decode_u24_le(bytes: &[u8]) -> usize {
-    let [low, mid, high] = bytes.try_into().expect("bytes to have length of 3");
-    u32::from_le_bytes([low, mid, high, 0]) as usize
+/// Panics if `bytes` does not contain exactly two bytes.
+pub fn decode_u16_le(bytes: &[u8]) -> usize {
+    let bytes = bytes.try_into().expect("bytes to have length of 2");
+    u16::from_le_bytes(bytes) as usize
 }
 
 #[cfg(test)]
@@ -418,9 +420,9 @@ mod tests {
 
     #[rstest]
     #[case(255, OpCode::OP_CONST, vec![0xff])]
-    #[case(256, OpCode::OP_CONST_24, vec![0x00, 0x01, 0x00])]
-    #[case(0x01_02_03, OpCode::OP_CONST_24, vec![0x03, 0x02, 0x01])]
-    #[case(0xff_ff_ff, OpCode::OP_CONST_24, vec![0xff, 0xff, 0xff])]
+    #[case(256, OpCode::OP_CONST_16, vec![0x00, 0x01])]
+    #[case(0x01_02, OpCode::OP_CONST_16, vec![0x02, 0x01])]
+    #[case(0xff_ff, OpCode::OP_CONST_16, vec![0xff, 0xff])]
     fn write_constant_encodes_the_index(
         #[case] index: usize,
         #[case] opcode: OpCode,
@@ -447,10 +449,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "assertion failed: self.consts.len() < 2usize.pow(24)")]
-    fn write_constant_rejects_an_index_larger_than_24_bits() {
+    #[should_panic(expected = "assertion failed: self.consts.len() < 2usize.pow(16)")]
+    fn write_constant_rejects_an_index_larger_than_16_bits() {
         let mut chunk = Chunk::new();
-        chunk.consts.resize(0x01_00_00_00, 0.0.into());
+        chunk.consts.resize(0x01_00_00, 0.0.into());
 
         chunk.write_constant(8.5.into(), 42);
     }
@@ -479,12 +481,10 @@ mod tests {
         let mut chunk = Chunk::new();
         chunk.consts.resize(256, 0.0.into());
         chunk.write_constant(1.5.into(), 0);
+        chunk.write_opcode(OpCode::OP_RET, 0);
         let items: Vec<(usize, OpCode)> = chunk.iter().collect();
 
-        assert_eq!(items.len(), 1);
-        let (offset, opcode) = items[0];
-        assert_eq!(offset, 0);
-        assert_eq!(opcode, OpCode::OP_CONST_24);
+        assert_eq!(items, [(0, OpCode::OP_CONST_16), (3, OpCode::OP_RET)]);
     }
 
     #[test]
@@ -649,7 +649,7 @@ mod tests {
     #[cfg(feature = "trace")]
     #[rstest]
     #[case::short(OpCode::OP_CONST, 1, ["OP_CONST", "1", "number(42.0)"])]
-    #[case::long(OpCode::OP_CONST_24, 256, ["OP_CONST_24", "256", "number(42.0)"])]
+    #[case::long(OpCode::OP_CONST_16, 256, ["OP_CONST_16", "256", "number(42.0)"])]
     fn disassembly_shows_the_constant_index_and_value(
         #[case] opcode: OpCode,
         #[case] index: usize,
