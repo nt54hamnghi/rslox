@@ -147,7 +147,7 @@ impl<'src> Parser<'src> {
         } else if let Some(token) = self.next_match(TokenKind::WHILE) {
             todo!()
         } else if let Some(token) = self.next_match(TokenKind::IF) {
-            todo!()
+            self.if_stmt(token?)
         } else if let Some(token) = self.next_match(TokenKind::LEFT_BRACE) {
             let token = token?;
             let block = self.block()?;
@@ -169,6 +169,25 @@ impl<'src> Parser<'src> {
         let token = self.consume(TokenKind::SEMICOLON)?;
         let stmt = self.record_stmt(Stmt::new_expr(expr), token.line());
         Ok(stmt)
+    }
+
+    fn if_stmt(&mut self, keyword: Token) -> Result<Stmt, ErrorGroup> {
+        let cond = self.expr(0)?;
+
+        let brace = self.consume(TokenKind::LEFT_BRACE)?;
+        let then_block = self.block()?;
+        let then_block = self.record_block(then_block, brace.line());
+
+        let else_block = if self.next_match(TokenKind::ELSE).transpose()?.is_some() {
+            let brace = self.consume(TokenKind::LEFT_BRACE)?;
+            let block = self.block()?;
+            Some(self.record_block(block, brace.line()))
+        } else {
+            None
+        };
+
+        let stmt = Stmt::new_if(cond, then_block, else_block);
+        Ok(self.record_stmt(stmt, keyword.line()))
     }
 
     fn block(&mut self) -> Result<Block, ErrorGroup> {
@@ -330,6 +349,11 @@ impl<'src> Parser<'src> {
     fn record_stmt(&mut self, stmt: Stmt, line: usize) -> Stmt {
         self.lines.insert(stmt.id(), line);
         stmt
+    }
+
+    fn record_block(&mut self, block: Block, line: usize) -> Block {
+        self.lines.insert(block.id(), line);
+        block
     }
 
     /// Consumes and returns the next token.
@@ -1002,6 +1026,7 @@ mod tests {
     #[rstest]
     #[case::at_start("@", 1)]
     #[case::after_valid_stmt("42;\n@", 2)]
+    #[case::after_then_block("if true {}\n@", 2)]
     fn program_reports_scanner_errors(#[case] source: &str, #[case] line: usize) {
         let err = Parser::new(source).program().unwrap_err();
         let expected = located!("unexpected character '@'", line);
@@ -1169,5 +1194,84 @@ mod tests {
         let second = located!("unexpected token *", 1usize).at("*");
 
         assert_eq!(err.to_string(), format!("{first}\n{second}"));
+    }
+
+    #[rstest]
+    #[case::empty("if true {}", literal(true), vec![], None)]
+    #[case::with_else(
+        "if (true) { 1; } else { 2; }",
+        Expr::new_grouping(literal(true)),
+        vec![Stmt::new_expr(literal(1.0))],
+        Some(vec![Stmt::new_expr(literal(2.0))])
+    )]
+    #[case::comparison(
+        "if a > b { print a; }",
+        Expr::new_binary(Op::Gt, Expr::new_var(intern_str("a")), Expr::new_var(intern_str("b"))),
+        vec![Stmt::new_print(Expr::new_var(intern_str("a")))],
+        None
+    )]
+    fn parse_if_stmt(
+        #[case] source: &str,
+        #[case] cond: Expr,
+        #[case] then_body: Vec<Stmt>,
+        #[case] else_body: Option<Vec<Stmt>>,
+    ) {
+        let stmt = Parser::new(source).stmt().unwrap();
+        let expected = Stmt::new_if(cond, Block::new(then_body), else_body.map(Block::new));
+
+        assert_eq!(stmt, expected);
+    }
+
+    #[test]
+    fn if_stmt_records_source_lines() {
+        let ast = Parser::new("if\ntrue\n{}\nelse\n{}").program().unwrap();
+        let (id, stmt) = ast.body()[0].expect_if();
+        let else_block = stmt.else_block.as_ref().unwrap();
+
+        assert_eq!(ast.line(id), 1);
+        assert_eq!(ast.line(stmt.cond.id()), 2);
+        assert_eq!(ast.line(stmt.then_block.id()), 3);
+        assert_eq!(ast.line(else_block.id()), 5);
+    }
+
+    #[rstest]
+    #[case::then_branch("if true print 1;", "print")]
+    #[case::else_branch("if true {} else print 2;", "print")]
+    #[case::else_if("if true {} else if false {}", "if")]
+    fn if_stmt_requires_braced_branches(#[case] source: &str, #[case] token: &str) {
+        let err = Parser::new(source).stmt().unwrap_err().into_report();
+        let expected = located!("expected {{, found {token}", 1usize).at(token);
+
+        assert_eq!(err.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn if_stmt_requires_a_condition() {
+        let err = Parser::new("if {}").stmt().unwrap_err().into_report();
+        let expected = located!("unexpected token {{", 1usize).at("{");
+
+        assert_eq!(err.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn if_without_else_preserves_the_next_statement() {
+        let ast = Parser::new("if true {} 42;").program().unwrap();
+        let first = Stmt::new_if(literal(true), Block::new(vec![]), None);
+        let expected = [first, Stmt::new_expr(literal(42.0))];
+
+        assert_eq!(ast.body(), expected);
+    }
+
+    #[test]
+    fn nested_ifs_keep_their_own_else_blocks() {
+        let source = "if true { if false {} else { 1; } } else { 2; }";
+        let stmt = Parser::new(source).stmt().unwrap();
+        let (_, outer) = stmt.expect_if();
+        let (_, inner) = outer.then_block.body()[0].expect_if();
+        let inner_else = inner.else_block.as_ref().unwrap();
+        let outer_else = outer.else_block.as_ref().unwrap();
+
+        assert_eq!(inner_else.body(), &[Stmt::new_expr(literal(1.0))]);
+        assert_eq!(outer_else.body(), &[Stmt::new_expr(literal(2.0))]);
     }
 }

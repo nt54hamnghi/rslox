@@ -15,7 +15,7 @@ pub fn compile(ast: &Ast, chunk: &mut Chunk) -> color_eyre::Result<()> {
     compiler.compile()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Local {
     /// Name of the local variable
     name: Str,
@@ -72,6 +72,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             StmtKind::Expr(_) => self.expr_stmt(stmt),
             StmtKind::VarDecl(_) => self.var_decl(stmt),
             StmtKind::Block(_) => self.block(stmt),
+            StmtKind::If(_) => todo!(),
         }
     }
 

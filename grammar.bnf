@@ -26,8 +26,8 @@ forStmt        → "for" "(" ( varDecl | exprStmt | ";" )
 
 whileStmt      → "while" "(" expression ")" statement ;
 
-ifStmt         → "if" "(" expression ")" statement
-               ( "else" statement )? ;
+ifStmt         → "if" expression block
+               ( "else" block )? ;
 
 varDecl        → "var" IDENTIFIER ( "=" expression )? ";" ;
 

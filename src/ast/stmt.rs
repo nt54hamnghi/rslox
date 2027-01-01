@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::alloc::string::Str;
 use crate::ast::NodeId;
 use crate::ast::expr::Expr;
@@ -41,6 +43,14 @@ impl Stmt {
             id: block.id,
             kind: StmtKind::Block(block),
         }
+    }
+
+    pub fn new_if(cond: Expr, then_block: Block, else_block: Option<Block>) -> Self {
+        Self::new(StmtKind::If(IfStmt {
+            cond,
+            then_block,
+            else_block,
+        }))
     }
 
     pub fn id(&self) -> NodeId {
@@ -98,6 +108,18 @@ impl Stmt {
         };
         (self.id, stmts)
     }
+
+    /// Returns the node ID and the if statement.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this statement is not [`StmtKind::If`].
+    pub fn expect_if(&self) -> (NodeId, &IfStmt) {
+        let StmtKind::If(stmt) = &self.kind else {
+            panic!();
+        };
+        (self.id, stmt)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +128,7 @@ pub enum StmtKind {
     Print(Expr),
     Expr(Expr),
     VarDecl(VarStmt),
+    If(IfStmt),
     Block(Block),
 }
 
@@ -114,6 +137,14 @@ pub enum StmtKind {
 pub struct VarStmt {
     pub name: Str,
     pub init: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct IfStmt {
+    pub cond: Expr,
+    pub then_block: Block,
+    pub else_block: Option<Block>,
 }
 
 #[derive(Debug, Clone)]
