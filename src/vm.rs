@@ -212,6 +212,8 @@ impl VM {
                 let value = self.stack.pop().unwrap();
                 println!("{}", value);
             }
+            OpCode::OP_JUMP_IF_FALSE => todo!(),
+            OpCode::OP_JUMP => todo!(),
             OpCode::OP_RET => todo!(),
         };
 

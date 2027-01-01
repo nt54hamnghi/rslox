@@ -180,6 +180,7 @@ impl Chunk {
     fn format_instruction(&self, offset: usize, opcode: OpCode) -> String {
         match opcode {
             OpCode::OP_GET_LOCAL | OpCode::OP_SET_LOCAL => todo!(),
+            OpCode::OP_JUMP_IF_FALSE | OpCode::OP_JUMP => todo!(),
             OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL | OpCode::OP_SET_GLOBAL => {
                 let index = self.code[offset + 1] as usize;
                 let name = self.globals[index];
@@ -254,7 +255,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
                 self.offset = offset + 2;
                 Some((offset, opcode))
             }
-            OpCode::OP_CONST_16 => {
+            OpCode::OP_CONST_16 | OpCode::OP_JUMP_IF_FALSE | OpCode::OP_JUMP => {
                 self.offset = offset + 3;
                 Some((offset, opcode))
             }
@@ -476,15 +477,19 @@ mod tests {
         assert_eq!(opcode, OpCode::OP_CONST);
     }
 
-    #[test]
-    fn iterator_decodes_constant_long_instruction() {
+    #[rstest]
+    #[case::constant(OpCode::OP_CONST_16)]
+    #[case::jump_if_false(OpCode::OP_JUMP_IF_FALSE)]
+    #[case::jump(OpCode::OP_JUMP)]
+    fn iterator_skips_two_byte_operands(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
-        chunk.consts.resize(256, 0.0.into());
-        chunk.write_constant(1.5.into(), 0);
+        chunk.write_opcode(opcode, 0);
+        chunk.write_byte(0, 0);
+        chunk.write_byte(1, 0);
         chunk.write_opcode(OpCode::OP_RET, 0);
         let items: Vec<(usize, OpCode)> = chunk.iter().collect();
 
-        assert_eq!(items, [(0, OpCode::OP_CONST_16), (3, OpCode::OP_RET)]);
+        assert_eq!(items, [(0, opcode), (3, OpCode::OP_RET)]);
     }
 
     #[test]

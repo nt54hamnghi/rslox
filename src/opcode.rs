@@ -30,6 +30,10 @@ pub enum OpCode {
     OP_DIV,
     OP_NOT,
     OP_NEG,
+    /// Jump by a 16-bit offset if the top of the stack is falsey.
+    OP_JUMP_IF_FALSE,
+    /// Jump forward unconditionally by a 16-bit offset.
+    OP_JUMP,
     OP_RET,
     OP_PRINT,
 }
