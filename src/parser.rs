@@ -2,7 +2,7 @@ use color_eyre::eyre::bail;
 
 use crate::alloc;
 use crate::ast::expr::{Expr, ExprKind, Op};
-use crate::ast::stmt::Stmt;
+use crate::ast::stmt::{Block, Stmt};
 use crate::ast::{Ast, SourceLines};
 use crate::errors::{ErrorGroup, located};
 use crate::scanner::Scanner;
@@ -149,7 +149,9 @@ impl<'src> Parser<'src> {
         } else if let Some(token) = self.next_match(TokenKind::IF) {
             todo!()
         } else if let Some(token) = self.next_match(TokenKind::LEFT_BRACE) {
-            self.block(token?)
+            let token = token?;
+            let block = self.block()?;
+            Ok(self.record_stmt(Stmt::new_block(block), token.line()))
         } else {
             self.expr_stmt().map_err(|err| self.recover(err))
         }
@@ -169,7 +171,7 @@ impl<'src> Parser<'src> {
         Ok(stmt)
     }
 
-    fn block(&mut self, token: Token<'_>) -> Result<Stmt, ErrorGroup> {
+    fn block(&mut self) -> Result<Block, ErrorGroup> {
         let mut body = Vec::new();
         let mut errors = ErrorGroup::new();
 
@@ -200,7 +202,7 @@ impl<'src> Parser<'src> {
             return Err(errors);
         }
 
-        Ok(self.record_stmt(Stmt::new_block(body), token.line()))
+        Ok(Block::new(body))
     }
 
     fn expr(&mut self, min_bp: u8) -> color_eyre::Result<Expr> {
@@ -1120,18 +1122,17 @@ mod tests {
     )]
     fn parse_block(#[case] source: &str, #[case] expected: Vec<Stmt>) {
         let mut parser = Parser::new(source);
-        let brace = parser.consume(TokenKind::LEFT_BRACE).unwrap();
-        let stmt = parser.block(brace).unwrap();
-        let (_, body) = stmt.expect_block();
+        parser.consume(TokenKind::LEFT_BRACE).unwrap();
+        let block = parser.block().unwrap();
 
-        assert_eq!(body, expected);
+        assert_eq!(block.body(), expected);
     }
 
     #[test]
     fn parse_nested_blocks() {
         let ast = Parser::new("{ { 1; } 2; } 3;").program().unwrap();
-        let inner = Stmt::new_block(vec![Stmt::new_expr(literal(1.0))]);
-        let outer = Stmt::new_block(vec![inner, Stmt::new_expr(literal(2.0))]);
+        let inner = Stmt::new_block(Block::new(vec![Stmt::new_expr(literal(1.0))]));
+        let outer = Stmt::new_block(Block::new(vec![inner, Stmt::new_expr(literal(2.0))]));
         let expected = [outer, Stmt::new_expr(literal(3.0))];
 
         assert_eq!(ast.body(), expected);
@@ -1139,13 +1140,17 @@ mod tests {
 
     #[test]
     fn block_records_source_lines() {
-        let mut parser = Parser::new("\n{\n42;\n}");
-        let brace = parser.consume(TokenKind::LEFT_BRACE).unwrap();
-        let stmt = parser.block(brace).unwrap();
-        let (id, body) = stmt.expect_block();
+        let ast = Parser::new("{\n{\n42;\n}\n}").program().unwrap();
+        let (outer_id, outer) = ast.body()[0].expect_block();
+        let (inner_id, inner) = outer.body()[0].expect_block();
 
-        assert_eq!(parser.lines[&id], 2);
-        assert_eq!(parser.lines[&body[0].id()], 3);
+        assert_eq!(outer_id, outer.id());
+        assert_eq!(inner_id, inner.id());
+        assert_ne!(outer_id, inner_id);
+
+        assert_eq!(ast.line(outer_id), 1);
+        assert_eq!(ast.line(inner_id), 2);
+        assert_eq!(ast.line(inner.body()[0].id()), 3);
     }
 
     #[test]

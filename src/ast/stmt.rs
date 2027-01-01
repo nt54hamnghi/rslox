@@ -36,8 +36,11 @@ impl Stmt {
         Self::new(StmtKind::VarDecl(VarStmt { name, init }))
     }
 
-    pub fn new_block(stmts: Vec<Stmt>) -> Self {
-        Self::new(StmtKind::Block(stmts))
+    pub fn new_block(block: Block) -> Self {
+        Self {
+            id: block.id,
+            kind: StmtKind::Block(block),
+        }
     }
 
     pub fn id(&self) -> NodeId {
@@ -89,7 +92,7 @@ impl Stmt {
     /// # Panics
     ///
     /// Panics if this statement is not [`StmtKind::Block`].
-    pub fn expect_block(&self) -> (NodeId, &[Stmt]) {
+    pub fn expect_block(&self) -> (NodeId, &Block) {
         let StmtKind::Block(stmts) = &self.kind else {
             panic!();
         };
@@ -103,7 +106,7 @@ pub enum StmtKind {
     Print(Expr),
     Expr(Expr),
     VarDecl(VarStmt),
-    Block(Vec<Stmt>),
+    Block(Block),
 }
 
 #[derive(Debug, Clone)]
@@ -111,4 +114,48 @@ pub enum StmtKind {
 pub struct VarStmt {
     pub name: Str,
     pub init: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    id: NodeId,
+    body: Vec<Stmt>,
+}
+
+#[cfg(test)]
+impl PartialEq for Block {
+    fn eq(&self, other: &Self) -> bool {
+        self.body == other.body
+    }
+}
+
+impl Block {
+    pub fn new(body: Vec<Stmt>) -> Block {
+        Block {
+            id: NodeId::next(),
+            body,
+        }
+    }
+
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    pub fn body(&self) -> &[Stmt] {
+        &self.body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_block_preserves_the_block_id() {
+        let block = Block::new(vec![]);
+        let id = block.id();
+        let stmt = Stmt::new_block(block);
+
+        assert_eq!(stmt.id(), id);
+    }
 }

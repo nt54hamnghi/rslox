@@ -144,10 +144,10 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     }
 
     fn block(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
-        let (_, body) = stmt.expect_block();
+        let (_, block) = stmt.expect_block();
 
         self.enter_block();
-        let result = body.iter().try_for_each(|s| self.stmt(s));
+        let result = block.body().iter().try_for_each(|s| self.stmt(s));
         self.exit_block();
 
         result
