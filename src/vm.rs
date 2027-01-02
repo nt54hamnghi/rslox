@@ -214,13 +214,13 @@ impl VM {
             OpCode::OP_DIV => bin_op!(/),
             OpCode::OP_NOT => {
                 let value = self.stack.pop().unwrap();
-                self.stack.push(value.is_falsey().into()).unwrap();
+                let value = (!value).map_err(|err| err.on(self.line()))?;
+                self.stack.push(value).unwrap();
             }
             OpCode::OP_NEG => {
-                let Value::number(n) = self.stack.pop().unwrap() else {
-                    return Err(self.error("operand must be a number"));
-                };
-                self.stack.push((-n).into()).unwrap();
+                let value = self.stack.pop().unwrap();
+                let value = (-value).map_err(|err| err.on(self.line()))?;
+                self.stack.push(value).unwrap();
             }
             OpCode::OP_PRINT => {
                 let value = self.stack.pop().unwrap();
@@ -228,8 +228,12 @@ impl VM {
             }
             OpCode::OP_JUMP_IF_FALSE => {
                 let jump = self.read_u16();
-                let cond = self.stack.peek(0).unwrap();
-                if cond.is_falsey() {
+                let value = self.stack.peek(0).unwrap();
+                let Value::boolean(cond) = value else {
+                    let found = value.type_name();
+                    return Err(self.error(format!("expected boolean condition, found {found}")));
+                };
+                if !cond {
                     self.ip += jump;
                 }
             }
@@ -447,13 +451,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nil(Value::nil, true)]
     #[case::false_boolean(false.into(), true)]
     #[case::true_boolean(true.into(), false)]
-    #[case::zero(0.0.into(), false)]
-    #[case::negative((-1.0).into(), false)]
-    #[case::positive(1.0.into(), false)]
-    fn op_not_negates_truthiness(#[case] operand: Value, #[case] expected: bool) {
+    fn op_not_inverts_booleans(#[case] operand: Value, #[case] expected: bool) {
         let mut vm = VM::new();
         vm.chunk.write_opcode(OpCode::OP_NOT, 1);
 
@@ -477,26 +477,33 @@ mod tests {
         assert_eq!(vm.stack.as_slice(), &[Value::from(expected)]);
     }
 
-    #[rstest]
-    #[case(Value::nil)]
-    #[case(true.into())]
-    #[case(false.into())]
-    fn op_negate_rejects_non_number(#[case] operand: Value) {
+    #[track_caller]
+    fn unary_error(opcode: OpCode, operand: Value) -> color_eyre::Report {
         let mut vm = VM::new();
-        vm.chunk.write_opcode(OpCode::OP_NEG, 1);
+        vm.chunk.write_opcode(opcode, 3);
 
-        // keep a value below the operand to ensure that
-        // the stack is actually cleared after an error,
-        // rather than merely emptied when the operand is popped.
+        // Leave a value below the operand to check that the error clears the stack.
         vm.stack.push(Value::nil).unwrap();
         vm.stack.push(operand).unwrap();
 
         let Error::Runtime(err) = vm.run().unwrap_err() else {
             panic!("expected a runtime error");
         };
-        assert_located::<StringError>(err, 1, "operand must be a number");
-
         assert!(vm.stack.is_empty());
+        err
+    }
+
+    #[rstest]
+    #[case::nil(Value::nil)]
+    #[case::true_boolean(true.into())]
+    #[case::false_boolean(false.into())]
+    #[case::string(Value::string(intern_str("42")))]
+    fn op_negate_rejects_non_numbers(#[case] operand: Value) {
+        let err = unary_error(OpCode::OP_NEG, operand);
+        let expected = ValueError::InvalidNeg {
+            operand: operand.type_name(),
+        };
+        assert_located::<ValueError>(err, 3, &expected.to_string());
     }
 
     #[track_caller]
@@ -847,10 +854,8 @@ mod tests {
 
     #[rstest]
     #[case::false_literal(false.into(), 260)]
-    #[case::nil(Value::nil, 260)]
     #[case::true_literal(true.into(), 2)]
-    #[case::zero(0.0.into(), 2)]
-    fn op_jump_if_false_jumps_only_for_falsey_values(#[case] cond: Value, #[case] ip: usize) {
+    fn op_jump_if_false_jumps_only_for_false(#[case] cond: Value, #[case] ip: usize) {
         let mut vm = VM::new();
         // Calling dispatch directly starts ip at the operand. These bytes encode
         // 258 in little-endian order, so ip advances to 2 or jumps to 2 + 258.
@@ -918,11 +923,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::and_left("nil && 42", Value::nil)]
-    #[case::and_right("0 && 42", 42.0.into())]
-    #[case::or_left("0 || 42", 0.0.into())]
-    #[case::or_right("nil || 42", 42.0.into())]
-    #[case::nested("false || true && 42", 42.0.into())]
+    #[case::and_left("false && true", false.into())]
+    #[case::and_right("true && false", false.into())]
+    #[case::or_left("true || false", true.into())]
+    #[case::or_right("false || true", true.into())]
+    #[case::nested("false || true && true", true.into())]
     fn logical_expression_returns_the_selected_operand(
         #[case] expr: &str,
         #[case] expected: Value,
@@ -942,6 +947,40 @@ mod tests {
         let mut vm = VM::new();
         vm.interpret(source).unwrap();
 
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::nil(Value::nil)]
+    #[case::number(0.0.into())]
+    #[case::string(Value::string(intern_str("true")))]
+    fn op_not_rejects_non_booleans(#[case] operand: Value) {
+        let err = unary_error(OpCode::OP_NOT, operand);
+        let expected = ValueError::InvalidNot {
+            operand: operand.type_name(),
+        };
+        assert_located::<ValueError>(err, 3, &expected.to_string());
+    }
+
+    #[rstest]
+    #[case::nil("if nil {}", 1, "nil")]
+    #[case::zero("if 0 {}", 1, "number")]
+    #[case::string("if \"true\" {}", 1, "string")]
+    #[case::multiline("if\n42 {}", 1, "number")]
+    #[case::and("nil\n&& undefined;", 2, "nil")]
+    #[case::or("0\n|| undefined;", 2, "number")]
+    fn interpret_rejects_non_boolean_conditions(
+        #[case] source: &str,
+        #[case] line: usize,
+        #[case] found: &str,
+    ) {
+        let mut vm = VM::new();
+        let Error::Runtime(err) = vm.interpret(source).unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+
+        let expected = format!("expected boolean condition, found {found}");
+        assert_located::<StringError>(err, line, &expected);
         assert!(vm.stack.is_empty());
     }
 }

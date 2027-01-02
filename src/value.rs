@@ -25,6 +25,12 @@ pub enum Error {
     #[error("cannot compare {lhs} and {rhs}")]
     InvalidCmp { lhs: TypeName, rhs: TypeName },
 
+    #[error("expected boolean after '!', found {operand}")]
+    InvalidNot { operand: TypeName },
+
+    #[error("expected number after '-', found {operand}")]
+    InvalidNeg { operand: TypeName },
+
     #[error("division by zero")]
     DivByZero,
 }
@@ -39,10 +45,6 @@ pub enum Value {
 }
 
 impl Value {
-    pub fn is_falsey(&self) -> bool {
-        matches!(self, Self::nil | Self::boolean(false))
-    }
-
     pub(crate) fn type_name(&self) -> TypeName {
         match self {
             Self::nil => "nil",
@@ -117,6 +119,32 @@ impl ops::Div for Value {
     }
 }
 
+impl ops::Not for Value {
+    type Output = Result<Self, Error>;
+
+    fn not(self) -> Self::Output {
+        match self {
+            Self::boolean(value) => Ok(Self::boolean(!value)),
+            value => Err(Error::InvalidNot {
+                operand: value.type_name(),
+            }),
+        }
+    }
+}
+
+impl ops::Neg for Value {
+    type Output = Result<Self, Error>;
+
+    fn neg(self) -> Self::Output {
+        match self {
+            Self::number(value) => Ok(Self::number(-value)),
+            value => Err(Error::InvalidNeg {
+                operand: value.type_name(),
+            }),
+        }
+    }
+}
+
 macro_rules! impl_convert {
     ($ty:ty, $variant:ident) => {
         impl From<$ty> for Value {
@@ -151,22 +179,6 @@ mod tests {
     use crate::alloc::intern_str;
 
     use rstest::rstest;
-
-    #[rstest]
-    #[case::nil(Value::nil)]
-    #[case::false_boolean(Value::boolean(false))]
-    fn is_falsey_for_nil_and_false(#[case] value: Value) {
-        assert!(value.is_falsey());
-    }
-
-    #[rstest]
-    #[case::true_boolean(Value::boolean(true))]
-    #[case::zero(Value::number(0.0))]
-    #[case::negative(Value::number(-1.0))]
-    #[case::positive(Value::number(1.0))]
-    fn is_not_falsey_for_true_and_numbers(#[case] value: Value) {
-        assert!(!value.is_falsey());
-    }
 
     #[rstest]
     #[case::nil(Value::nil, "nil")]
@@ -255,6 +267,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::neg(-Value::number(8.0), -8.0)]
+    #[case::neg_negative(-Value::number(-2.5), 2.5)]
     #[case::sub(Value::number(2.0) - Value::number(8.0), -6.0)]
     #[case::mul(Value::number(-2.0) * Value::number(8.0), -16.0)]
     #[case::div(Value::number(2.0) / Value::number(8.0), 0.25)]
@@ -310,5 +324,36 @@ mod tests {
         };
         assert_eq!(l, lhs.type_name());
         assert_eq!(r, rhs.type_name());
+    }
+
+    #[rstest]
+    #[case::true_boolean(true, false)]
+    #[case::false_boolean(false, true)]
+    fn not_inverts_booleans(#[case] input: bool, #[case] expected: bool) {
+        assert_eq!((!Value::boolean(input)).unwrap(), Value::boolean(expected));
+    }
+
+    #[rstest]
+    #[case::nil(Value::nil)]
+    #[case::number(Value::number(0.0))]
+    #[case::string(Value::string(intern_str("true")))]
+    fn not_rejects_non_booleans(#[case] input: Value) {
+        let err = (!input).unwrap_err();
+        let Error::InvalidNot { operand } = err else {
+            panic!("expected InvalidNot, got {err:?}");
+        };
+        assert_eq!(operand, input.type_name());
+    }
+
+    #[rstest]
+    #[case::nil(Value::nil)]
+    #[case::boolean(Value::boolean(false))]
+    #[case::string(Value::string(intern_str("42")))]
+    fn neg_rejects_non_numbers(#[case] input: Value) {
+        let err = (-input).unwrap_err();
+        let Error::InvalidNeg { operand } = err else {
+            panic!("expected InvalidNeg, got {err:?}");
+        };
+        assert_eq!(operand, input.type_name());
     }
 }
