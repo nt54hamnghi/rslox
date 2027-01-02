@@ -286,6 +286,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
                 let jump = self.emit_jump(OpCode::OP_JUMP_IF_FALSE, line);
                 self.emit_opcode(OpCode::OP_POP, line);
                 self.expr(right)?;
+                self.emit_opcode(OpCode::OP_ASSERT_BOOL, line);
                 self.patch_jump(jump);
             }
             Op::Or => {
@@ -294,6 +295,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
                 self.patch_jump(else_jump);
                 self.emit_opcode(OpCode::OP_POP, line);
                 self.expr(right)?;
+                self.emit_opcode(OpCode::OP_ASSERT_BOOL, line);
                 self.patch_jump(end_jump);
             }
             _ => {
@@ -978,10 +980,11 @@ mod tests {
         let expected = [
             OP_TRUE as u8,
             OP_JUMP_IF_FALSE as u8,
-            2,
+            3,
             0,
             OP_POP as u8,
             OP_FALSE as u8,
+            OP_ASSERT_BOOL as u8,
         ];
 
         assert!(chunk.values().is_empty());
@@ -997,10 +1000,11 @@ mod tests {
             3,
             0,
             OP_JUMP as u8,
-            2,
+            3,
             0,
             OP_POP as u8,
             OP_FALSE as u8,
+            OP_ASSERT_BOOL as u8,
         ];
 
         assert!(chunk.values().is_empty());
@@ -1008,8 +1012,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::and("true\n&&\nfalse", &[1, 2, 2, 2, 2, 3])]
-    #[case::or("true\n||\nfalse", &[1, 2, 2, 2, 2, 2, 2, 2, 3])]
+    #[case::and("true\n&&\nfalse", &[1, 2, 2, 2, 2, 3, 2])]
+    #[case::or("true\n||\nfalse", &[1, 2, 2, 2, 2, 2, 2, 2, 3, 2])]
     fn compile_preserves_logical_expression_lines(
         #[case] source: &str,
         #[case] expected: &[usize],

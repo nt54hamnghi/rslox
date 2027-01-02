@@ -222,6 +222,7 @@ impl Chunk {
             | OpCode::OP_DIV
             | OpCode::OP_NOT
             | OpCode::OP_NEG
+            | OpCode::OP_ASSERT_BOOL
             | OpCode::OP_PRINT
             | OpCode::OP_RET => opcode.to_string(),
         }
@@ -284,6 +285,7 @@ impl<'chunk> Iterator for ChunkIterator<'chunk> {
             | OpCode::OP_DIV
             | OpCode::OP_NOT
             | OpCode::OP_NEG
+            | OpCode::OP_ASSERT_BOOL
             | OpCode::OP_PRINT
             | OpCode::OP_RET => {
                 self.offset = offset + 1;
@@ -514,24 +516,26 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case(OpCode::OP_NIL)]
-    #[case(OpCode::OP_TRUE)]
-    #[case(OpCode::OP_FALSE)]
-    #[case(OpCode::OP_POP)]
-    #[case(OpCode::OP_EQ)]
-    #[case(OpCode::OP_GT)]
-    #[case(OpCode::OP_LT)]
-    #[case(OpCode::OP_NE)]
-    #[case(OpCode::OP_GE)]
-    #[case(OpCode::OP_LE)]
-    #[case(OpCode::OP_NOT)]
+    #[case::nil(OpCode::OP_NIL)]
+    #[case::true_literal(OpCode::OP_TRUE)]
+    #[case::false_literal(OpCode::OP_FALSE)]
+    #[case::pop(OpCode::OP_POP)]
+    #[case::equal(OpCode::OP_EQ)]
+    #[case::greater(OpCode::OP_GT)]
+    #[case::less(OpCode::OP_LT)]
+    #[case::not_equal(OpCode::OP_NE)]
+    #[case::greater_equal(OpCode::OP_GE)]
+    #[case::less_equal(OpCode::OP_LE)]
+    #[case::logical_not(OpCode::OP_NOT)]
+    #[case::assert_bool(OpCode::OP_ASSERT_BOOL)]
     fn iterator_decodes_simple_opcode(#[case] opcode: OpCode) {
         let mut chunk = Chunk::new();
         chunk.write_opcode(opcode, 1);
+        chunk.write_opcode(OpCode::OP_RET, 1);
 
         let items: Vec<_> = chunk.iter().collect();
 
-        assert_eq!(items, [(0, opcode)]);
+        assert_eq!(items, [(0, opcode), (1, OpCode::OP_RET)]);
     }
 
     #[test]
@@ -697,6 +701,7 @@ mod tests {
     #[case::divide(OpCode::OP_DIV)]
     #[case::logical_not(OpCode::OP_NOT)]
     #[case::negate(OpCode::OP_NEG)]
+    #[case::assert_bool(OpCode::OP_ASSERT_BOOL)]
     #[case::return_stmt(OpCode::OP_RET)]
     #[case::print(OpCode::OP_PRINT)]
     fn disassembly_shows_only_the_opcode_for_simple_instructions(#[case] opcode: OpCode) {

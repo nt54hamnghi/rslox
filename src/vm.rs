@@ -226,6 +226,13 @@ impl VM {
                 let value = self.stack.pop().unwrap();
                 println!("{}", value);
             }
+            OpCode::OP_ASSERT_BOOL => {
+                let value = self.stack.peek(0).unwrap();
+                let Value::boolean(cond) = value else {
+                    let found = value.type_name();
+                    return Err(self.error(format!("expected boolean condition, found {found}")));
+                };
+            }
             OpCode::OP_JUMP_IF_FALSE => {
                 let jump = self.read_u16();
                 let value = self.stack.peek(0).unwrap();
@@ -970,6 +977,26 @@ mod tests {
     #[case::and("nil\n&& undefined;", 2, "nil")]
     #[case::or("0\n|| undefined;", 2, "number")]
     fn interpret_rejects_non_boolean_conditions(
+        #[case] source: &str,
+        #[case] line: usize,
+        #[case] found: &str,
+    ) {
+        let mut vm = VM::new();
+        let Error::Runtime(err) = vm.interpret(source).unwrap_err() else {
+            panic!("expected a runtime error");
+        };
+
+        let expected = format!("expected boolean condition, found {found}");
+        assert_located::<StringError>(err, line, &expected);
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::and_number("true && 42;", 1, "number")]
+    #[case::or_number("false || 42;", 1, "number")]
+    #[case::and_nil("true\n&&\nnil;", 2, "nil")]
+    #[case::or_string("false\n||\n\"true\";", 2, "string")]
+    fn logical_expression_rejects_non_boolean_right_operand(
         #[case] source: &str,
         #[case] line: usize,
         #[case] found: &str,
