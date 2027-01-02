@@ -2,7 +2,7 @@ use color_eyre::eyre::bail;
 
 use crate::alloc::stack::Stack;
 use crate::alloc::string::Str;
-use crate::ast::expr::{AssignExpr, Expr, ExprKind, Op};
+use crate::ast::expr::{AssignExpr, BinaryExpr, Expr, ExprKind, Op};
 use crate::ast::stmt::{Block, IfStmt, Stmt, StmtKind, VarStmt};
 use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
@@ -271,12 +271,31 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     }
 
     fn binary(&mut self, expr: &Expr) -> color_eyre::Result<()> {
-        let (id, binary) = expr.expect_binary();
-        self.expr(&binary.left)?;
-        self.expr(&binary.right)?;
-        let opcode = binary.op.try_into().unwrap();
+        let (id, BinaryExpr { left, op, right }) = expr.expect_binary();
         let line = self.line(id);
-        self.emit_opcode(opcode, line);
+        self.expr(left)?;
+
+        match op {
+            Op::And => {
+                let jump = self.emit_jump(OpCode::OP_JUMP_IF_FALSE, line);
+                self.emit_opcode(OpCode::OP_POP, line);
+                self.expr(right)?;
+                self.patch_jump(jump);
+            }
+            Op::Or => {
+                let else_jump = self.emit_jump(OpCode::OP_JUMP_IF_FALSE, line);
+                let end_jump = self.emit_jump(OpCode::OP_JUMP, line);
+                self.patch_jump(else_jump);
+                self.emit_opcode(OpCode::OP_POP, line);
+                self.expr(right)?;
+                self.patch_jump(end_jump);
+            }
+            _ => {
+                self.expr(right)?;
+                let opcode = (*op).try_into().unwrap();
+                self.emit_opcode(opcode, line);
+            }
+        };
         Ok(())
     }
 
@@ -360,7 +379,7 @@ impl TryFrom<Op> for OpCode {
             Op::Lt => Self::OP_LT,
             Op::Le => Self::OP_LE,
             Op::Not => Self::OP_NOT,
-            Op::And | Op::Or => todo!("short-circuit logical operators"),
+            Op::And | Op::Or => unreachable!(),
             Op::Assign => bail!("assignment requires a target-specific opcode"),
         };
 
@@ -831,6 +850,8 @@ mod tests {
     #[case::read("{ var a =\na; }", 1)]
     #[case::assignment("{ var a =\na = 1; }", 1)]
     #[case::nested_expression("{ var a = 1 +\n(-a); }", 1)]
+    #[case::short_circuited_and("{ var a = false && a; }", 1)]
+    #[case::short_circuited_or("{ var a = true || a; }", 1)]
     #[case::shadowed_local("{ var a = 1; {\nvar a =\na; } }", 2)]
     fn compile_rejects_local_use_in_its_own_initializer(#[case] source: &str, #[case] line: usize) {
         let ast = parse(source).unwrap();
@@ -931,5 +952,57 @@ mod tests {
         let lines: Vec<_> = (0..chunk.code().len()).map(|i| chunk.get_line(i)).collect();
 
         assert_eq!(lines, [2, 2, 1, 1, 1, 1, 3, 3, 3, 1, 1, 1, 1, 5, 5, 5]);
+    }
+
+    #[test]
+    fn compile_logical_and() {
+        let chunk = Compiler::compile_expr("true && false");
+        let expected = [
+            OP_CONST as u8,
+            0,
+            OP_JUMP_IF_FALSE as u8,
+            3,
+            0,
+            OP_POP as u8,
+            OP_CONST as u8,
+            1,
+        ];
+
+        assert_eq!(chunk.values(), &[true, false].map(Value::from));
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_logical_or() {
+        let chunk = Compiler::compile_expr("true || false");
+        let expected = [
+            OP_CONST as u8,
+            0,
+            OP_JUMP_IF_FALSE as u8,
+            3,
+            0,
+            OP_JUMP as u8,
+            3,
+            0,
+            OP_POP as u8,
+            OP_CONST as u8,
+            1,
+        ];
+
+        assert_eq!(chunk.values(), &[true, false].map(Value::from));
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[rstest]
+    #[case::and("true\n&&\nfalse", &[1, 1, 2, 2, 2, 2, 3, 3])]
+    #[case::or("true\n||\nfalse", &[1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3])]
+    fn compile_preserves_logical_expression_lines(
+        #[case] source: &str,
+        #[case] expected: &[usize],
+    ) {
+        let chunk = Compiler::compile_expr(source);
+        let lines: Vec<_> = (0..chunk.code().len()).map(|i| chunk.get_line(i)).collect();
+
+        assert_eq!(lines, expected);
     }
 }

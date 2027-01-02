@@ -710,6 +710,8 @@ mod tests {
     #[rstest]
     #[case::self_initializer("var x = x;")]
     #[case::assignment("x = 42;")]
+    #[case::and_rhs("true && x;")]
+    #[case::or_rhs("false || x;")]
     fn interpret_reports_undefined_global(#[case] source: &str) {
         let mut vm = VM::new();
         let Error::Runtime(err) = vm.interpret(source).unwrap_err() else {
@@ -912,6 +914,34 @@ mod tests {
         vm.interpret(source).unwrap();
 
         assert_eq!(vm.globals[&intern_str("x")], Value::number(2.0));
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::and_left("nil && 42", Value::nil)]
+    #[case::and_right("0 && 42", 42.0.into())]
+    #[case::or_left("0 || 42", 0.0.into())]
+    #[case::or_right("nil || 42", 42.0.into())]
+    #[case::nested("false || true && 42", 42.0.into())]
+    fn logical_expression_returns_the_selected_operand(
+        #[case] expr: &str,
+        #[case] expected: Value,
+    ) {
+        let mut vm = VM::new();
+        vm.interpret(&format!("var result = {expr};")).unwrap();
+
+        assert_eq!(vm.globals[&intern_str("result")], expected);
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::and("false && undefined;")]
+    #[case::or("true || undefined;")]
+    #[case::nested("true || false && undefined;")]
+    fn logical_expression_skips_the_right_operand(#[case] source: &str) {
+        let mut vm = VM::new();
+        vm.interpret(source).unwrap();
+
         assert!(vm.stack.is_empty());
     }
 }
