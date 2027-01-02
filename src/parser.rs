@@ -258,6 +258,8 @@ impl<'src> Parser<'src> {
                 let (lbp, rbp) = match prec {
                     Precedence::ASSIGNMENT => (prec as u8 + 1, prec as u8),
                     Precedence::EQUALITY
+                    | Precedence::OR
+                    | Precedence::AND
                     | Precedence::COMPARISON
                     | Precedence::TERM
                     | Precedence::FACTOR => (prec as u8, prec as u8 + 1),
@@ -470,6 +472,14 @@ impl<'src> Token<'src> {
                 op: Op::Assign,
                 prec: Precedence::ASSIGNMENT,
             }),
+            TokenKind::OR => Some(Rule {
+                op: Op::Or,
+                prec: Precedence::OR,
+            }),
+            TokenKind::AND => Some(Rule {
+                op: Op::And,
+                prec: Precedence::AND,
+            }),
             TokenKind::EQUAL_EQUAL => Some(Rule {
                 op: Op::Eq,
                 prec: Precedence::EQUALITY,
@@ -549,6 +559,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::or("||", TokenKind::OR, Op::Or, Precedence::OR)]
+    #[case::and("&&", TokenKind::AND, Op::And, Precedence::AND)]
     #[case::equal("==", TokenKind::EQUAL_EQUAL, Op::Eq, Precedence::EQUALITY)]
     #[case::not_equal("!=", TokenKind::BANG_EQUAL, Op::Ne, Precedence::EQUALITY)]
     #[case::greater(">", TokenKind::GREATER, Op::Gt, Precedence::COMPARISON)]
@@ -578,6 +590,8 @@ mod tests {
 
     #[rstest]
     #[case::missing_operand("42 +\n\n", 3, "expected expression, found end of input")]
+    #[case::missing_and_operand("true &&\n", 2, "expected expression, found end of input")]
+    #[case::missing_or_operand("false ||\n", 2, "expected expression, found end of input")]
     #[case::missing_paren("(\n42", 2, "expected ), found end of input")]
     #[case::trailing_comment("(42\n// comment\n", 3, "expected ), found end of input")]
     #[case::wrong_token("(42;", 1, "expected ), found ;")]
@@ -665,6 +679,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::or("8 || 2", Op::Or)]
+    #[case::and("8 && 2", Op::And)]
     #[case::add("8 + 2", Op::Add)]
     #[case::sub("8 - 2", Op::Sub)]
     #[case::mul("8 * 2", Op::Mul)]
@@ -682,6 +698,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::and_before_or("1 || 2 && 3", Op::And, Op::Or)]
+    #[case::equal_before_and("1 && 2 == 3", Op::Eq, Op::And)]
     #[case::mul_before_add("1 + 2 * 3", Op::Mul, Op::Add)]
     #[case::div_before_add("1 + 2 / 3", Op::Div, Op::Add)]
     #[case::mul_before_sub("1 - 2 * 3", Op::Mul, Op::Sub)]
@@ -702,6 +720,10 @@ mod tests {
     }
 
     #[rstest]
+    #[case::or("8 || 4 || 2", Op::Or, Op::Or)]
+    #[case::and("8 && 4 && 2", Op::And, Op::And)]
+    #[case::and_before_or("8 && 4 || 2", Op::And, Op::Or)]
+    #[case::equal_before_and("8 == 4 && 2", Op::Eq, Op::And)]
     #[case::add("8 + 4 + 2", Op::Add, Op::Add)]
     #[case::sub("8 - 4 - 2", Op::Sub, Op::Sub)]
     #[case::mul("8 * 4 * 2", Op::Mul, Op::Mul)]
@@ -1103,12 +1125,14 @@ mod tests {
         assert_eq!(parser.lines[&assign.value.id()], 3);
     }
 
-    #[test]
-    fn parse_assignment_precedence() {
-        let expr = Parser::new("x = a == b").expr(0).unwrap();
+    #[rstest]
+    #[case::equal("x = a == b", Op::Eq)]
+    #[case::or("x = a || b", Op::Or)]
+    fn parse_assignment_precedence(#[case] source: &str, #[case] op: Op) {
+        let expr = Parser::new(source).expr(0).unwrap();
         let a = Expr::new_var(intern_str("a"));
         let b = Expr::new_var(intern_str("b"));
-        let expected = Expr::new_assign(intern_str("x"), Expr::new_binary(Op::Eq, a, b));
+        let expected = Expr::new_assign(intern_str("x"), Expr::new_binary(op, a, b));
 
         assert_eq!(expr, expected);
     }
@@ -1128,6 +1152,7 @@ mod tests {
     #[case::literal("42 = 1;", 1)]
     #[case::grouped_variable("(x) = 1;", 1)]
     #[case::binary_expression("x + y = 1;", 1)]
+    #[case::logical_expression("x || y = 1;", 1)]
     #[case::multiline("42\n=\n1\n;", 2)]
     fn expr_reports_invalid_assignment_targets(#[case] source: &str, #[case] line: usize) {
         let err = Parser::new(source).expr(0).unwrap_err();
