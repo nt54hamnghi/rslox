@@ -213,7 +213,13 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn literal(&mut self, expr: &Expr) {
         let (id, value) = expr.expect_literal();
         let line = self.line(id);
-        self.emit_constant(*value, line);
+
+        match value {
+            Value::nil => self.emit_opcode(OpCode::OP_NIL, line),
+            Value::boolean(true) => self.emit_opcode(OpCode::OP_TRUE, line),
+            Value::boolean(false) => self.emit_opcode(OpCode::OP_FALSE, line),
+            _ => self.emit_constant(*value, line),
+        };
     }
 
     fn var(&mut self, expr: &Expr) -> color_eyre::Result<()> {
@@ -415,26 +421,40 @@ mod tests {
     }
 
     #[rstest]
+    #[case::nil("nil", OP_NIL)]
+    #[case::true_boolean("true", OP_TRUE)]
+    #[case::false_boolean("false", OP_FALSE)]
+    fn compile_literal_as_single_opcode(#[case] source: &str, #[case] opcode: OpCode) {
+        let chunk = Compiler::compile_expr(source);
+
+        assert!(chunk.values().is_empty());
+        assert_eq!(chunk.code(), &[opcode as u8]);
+    }
+
+    #[test]
+    fn compile_logical_not() {
+        let chunk = Compiler::compile_expr("!true");
+
+        assert!(chunk.values().is_empty());
+        assert_eq!(chunk.code(), &[OP_TRUE as u8, OP_NOT as u8]);
+    }
+
+    #[rstest]
     #[case::number("42", Value::number(42.0))]
-    #[case::nil("nil", Value::nil)]
-    #[case::true_boolean("true", Value::boolean(true))]
-    #[case::false_boolean("false", Value::boolean(false))]
     #[case::string("\"lox\"", Value::string(intern_str("lox")))]
-    fn compile_literal(#[case] source: &str, #[case] value: Value) {
+    fn compile_literal_as_constant(#[case] source: &str, #[case] value: Value) {
         let chunk = Compiler::compile_expr(source);
 
         assert_eq!(chunk.values(), &[value]);
         assert_eq!(chunk.code(), &[OP_CONST as u8, 0]);
     }
 
-    #[rstest]
-    #[case::negate("-42", Value::number(42.0), OP_NEG)]
-    #[case::logical_not("!true", Value::boolean(true), OP_NOT)]
-    fn compile_unary(#[case] source: &str, #[case] operand: Value, #[case] opcode: OpCode) {
-        let chunk = Compiler::compile_expr(source);
+    #[test]
+    fn compile_negation() {
+        let chunk = Compiler::compile_expr("-42");
 
-        assert_eq!(chunk.values(), &[operand]);
-        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, opcode as u8]);
+        assert_eq!(chunk.values(), &[Value::number(42.0)]);
+        assert_eq!(chunk.code(), &[OP_CONST as u8, 0, OP_NEG as u8]);
     }
 
     #[rstest]
@@ -903,14 +923,13 @@ mod tests {
     fn compile_if_without_else() {
         let chunk = Compiler::compile_program("if true { 1; }");
         let expected = [
-            OP_CONST as u8,
-            0,
+            OP_TRUE as u8,
             OP_JUMP_IF_FALSE as u8,
             7,
             0,
             OP_POP as u8,
             OP_CONST as u8,
-            1,
+            0,
             OP_POP as u8,
             OP_JUMP as u8,
             1,
@@ -925,21 +944,20 @@ mod tests {
     fn compile_if_with_else() {
         let chunk = Compiler::compile_program("if true { 1; } else { 2; }");
         let expected = [
-            OP_CONST as u8,
-            0,
+            OP_TRUE as u8,
             OP_JUMP_IF_FALSE as u8,
             7,
             0,
             OP_POP as u8,
             OP_CONST as u8,
-            1,
+            0,
             OP_POP as u8,
             OP_JUMP as u8,
             4,
             0,
             OP_POP as u8,
             OP_CONST as u8,
-            2,
+            1,
             OP_POP as u8,
         ];
 
@@ -951,24 +969,22 @@ mod tests {
         let chunk = Compiler::compile_program("if\ntrue\n{ 1; }\nelse\n{ 2; }");
         let lines: Vec<_> = (0..chunk.code().len()).map(|i| chunk.get_line(i)).collect();
 
-        assert_eq!(lines, [2, 2, 1, 1, 1, 1, 3, 3, 3, 1, 1, 1, 1, 5, 5, 5]);
+        assert_eq!(lines, [2, 1, 1, 1, 1, 3, 3, 3, 1, 1, 1, 1, 5, 5, 5]);
     }
 
     #[test]
     fn compile_logical_and() {
         let chunk = Compiler::compile_expr("true && false");
         let expected = [
-            OP_CONST as u8,
-            0,
+            OP_TRUE as u8,
             OP_JUMP_IF_FALSE as u8,
-            3,
+            2,
             0,
             OP_POP as u8,
-            OP_CONST as u8,
-            1,
+            OP_FALSE as u8,
         ];
 
-        assert_eq!(chunk.values(), &[true, false].map(Value::from));
+        assert!(chunk.values().is_empty());
         assert_eq!(chunk.code(), &expected);
     }
 
@@ -976,26 +992,24 @@ mod tests {
     fn compile_logical_or() {
         let chunk = Compiler::compile_expr("true || false");
         let expected = [
-            OP_CONST as u8,
-            0,
+            OP_TRUE as u8,
             OP_JUMP_IF_FALSE as u8,
             3,
             0,
             OP_JUMP as u8,
-            3,
+            2,
             0,
             OP_POP as u8,
-            OP_CONST as u8,
-            1,
+            OP_FALSE as u8,
         ];
 
-        assert_eq!(chunk.values(), &[true, false].map(Value::from));
+        assert!(chunk.values().is_empty());
         assert_eq!(chunk.code(), &expected);
     }
 
     #[rstest]
-    #[case::and("true\n&&\nfalse", &[1, 1, 2, 2, 2, 2, 3, 3])]
-    #[case::or("true\n||\nfalse", &[1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3])]
+    #[case::and("true\n&&\nfalse", &[1, 2, 2, 2, 2, 3])]
+    #[case::or("true\n||\nfalse", &[1, 2, 2, 2, 2, 2, 2, 2, 3])]
     fn compile_preserves_logical_expression_lines(
         #[case] source: &str,
         #[case] expected: &[usize],
