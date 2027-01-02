@@ -29,6 +29,10 @@ impl Chunk {
         &self.code
     }
 
+    pub fn code_mut(&mut self) -> &mut [u8] {
+        &mut self.code
+    }
+
     pub fn globals(&self) -> &[Str] {
         &self.globals
     }
@@ -180,7 +184,12 @@ impl Chunk {
     fn format_instruction(&self, offset: usize, opcode: OpCode) -> String {
         match opcode {
             OpCode::OP_GET_LOCAL | OpCode::OP_SET_LOCAL => todo!(),
-            OpCode::OP_JUMP_IF_FALSE | OpCode::OP_JUMP => todo!(),
+            OpCode::OP_JUMP_IF_FALSE | OpCode::OP_JUMP => {
+                let bytes = &self.code[offset + 1..=offset + 2];
+                let distance = decode_u16_le(bytes);
+                let target = offset + 3 + distance;
+                format!("{:<18} {distance:>4} -> {target:04}", opcode.to_string())
+            }
             OpCode::OP_GET_GLOBAL | OpCode::OP_DEF_GLOBAL | OpCode::OP_SET_GLOBAL => {
                 let index = self.code[offset + 1] as usize;
                 let name = self.globals[index];
@@ -697,5 +706,25 @@ mod tests {
         let instruction = chunk.format_instruction(0, opcode);
 
         assert_eq!(instruction, opcode.to_string());
+    }
+
+    #[cfg(feature = "trace")]
+    #[rstest]
+    #[case::conditional(OpCode::OP_JUMP_IF_FALSE, "OP_JUMP_IF_FALSE")]
+    #[case::unconditional(OpCode::OP_JUMP, "OP_JUMP")]
+    fn disassembly_shows_the_jump_distance_and_target(
+        #[case] opcode: OpCode,
+        #[case] expected: &str,
+    ) {
+        let mut chunk = Chunk::new();
+        chunk.write_opcode(OpCode::OP_TRUE, 1);
+        chunk.write_opcode(opcode, 1);
+        chunk.write_byte(0x02, 1);
+        chunk.write_byte(0x01, 1);
+
+        let instruction = chunk.format_instruction(1, opcode);
+        let fields: Vec<_> = instruction.split_whitespace().collect();
+
+        assert_eq!(fields, [expected, "258", "->", "0262"]);
     }
 }

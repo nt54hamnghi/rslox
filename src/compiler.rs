@@ -3,7 +3,7 @@ use color_eyre::eyre::bail;
 use crate::alloc::stack::Stack;
 use crate::alloc::string::Str;
 use crate::ast::expr::{AssignExpr, Expr, ExprKind, Op};
-use crate::ast::stmt::{Stmt, StmtKind, VarStmt};
+use crate::ast::stmt::{Block, IfStmt, Stmt, StmtKind, VarStmt};
 use crate::ast::{Ast, NodeId};
 use crate::chunk::Chunk;
 use crate::errors::located;
@@ -38,6 +38,12 @@ impl Local {
     }
 }
 
+/// A pending jump, identified by the offset of its first operand byte.
+///
+/// Intentionally neither `Copy` nor `Clone`. [`Compiler::patch_jump`] consumes
+/// the jump to prevent accidentally patching the same instruction twice.
+struct Jump(usize);
+
 #[derive(Debug)]
 struct Compiler<'ast, 'chunk> {
     ast: &'ast Ast,
@@ -71,7 +77,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
             StmtKind::Print(_) => self.print_stmt(stmt),
             StmtKind::Expr(_) => self.expr_stmt(stmt),
             StmtKind::VarDecl(_) => self.var_decl(stmt),
-            StmtKind::Block(_) => self.block(stmt),
+            StmtKind::Block(block) => self.block(block),
             StmtKind::If(_) => self.if_stmt(stmt),
         }
     }
@@ -144,9 +150,7 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
         self.emit_def_global(var.name, self.line(id));
     }
 
-    fn block(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
-        let (_, block) = stmt.expect_block();
-
+    fn block(&mut self, block: &Block) -> color_eyre::Result<()> {
         self.enter_block();
         let result = block.body().iter().try_for_each(|s| self.stmt(s));
         self.exit_block();
@@ -167,8 +171,31 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     }
 
     fn if_stmt(&mut self, stmt: &Stmt) -> color_eyre::Result<()> {
-        let (id, if_stmt) = stmt.expect_if();
-        todo!()
+        let (
+            id,
+            IfStmt {
+                cond,
+                then_block,
+                else_block,
+            },
+        ) = stmt.expect_if();
+        let line = self.line(id);
+
+        self.expr(&cond)?;
+
+        let else_jump = self.emit_jump(OpCode::OP_JUMP_IF_FALSE, line);
+        self.emit_opcode(OpCode::OP_POP, line);
+        self.block(then_block)?;
+        let end_jump = self.emit_jump(OpCode::OP_JUMP, line);
+        self.patch_jump(else_jump);
+
+        self.emit_opcode(OpCode::OP_POP, line);
+        if let Some(else_block) = else_block {
+            self.block(else_block)?;
+        }
+        self.patch_jump(end_jump);
+
+        Ok(())
     }
 
     fn expr(&mut self, expr: &Expr) -> color_eyre::Result<()> {
@@ -296,6 +323,23 @@ impl<'ast, 'chunk> Compiler<'ast, 'chunk> {
     fn emit_set_global(&mut self, name: Str, line: usize) {
         debug_assert_ne!(line, 0);
         self.chunk.write_global(OpCode::OP_SET_GLOBAL, name, line);
+    }
+
+    /// Emits a jump with a two-byte placeholder for the jump distance.
+    ///
+    /// Pass the returned [`Jump`] to [`Self::patch_jump`] once the target is known.
+    fn emit_jump(&mut self, opcode: OpCode, line: usize) -> Jump {
+        self.emit_instruction(opcode, &[0xff, 0xff], line);
+        Jump(self.chunk.code().len() - 2)
+    }
+
+    /// Patches the pending jump to target the current end of the chunk.
+    fn patch_jump(&mut self, Jump(offset): Jump) {
+        let code = self.chunk.code_mut();
+        // - 2 because the VM consumes both operand bytes before jumping.
+        let distance = code.len() - offset - 2;
+        let distance = u16::try_from(distance).expect("jump distance exceeds u16::MAX");
+        code[offset..=offset + 1].copy_from_slice(&distance.to_le_bytes());
     }
 }
 
@@ -795,5 +839,97 @@ mod tests {
         let expected = located!("cannot use a local variable in its own initializer", line).at("a");
 
         assert_eq!(err.to_string(), expected.to_string());
+    }
+
+    #[test]
+    #[should_panic(expected = "jump distance exceeds u16::MAX")]
+    fn patch_jump_rejects_distances_larger_than_16_bits() {
+        let ast = parse("").unwrap();
+        let mut chunk = Chunk::new();
+        let mut compiler = Compiler::new(&ast, &mut chunk);
+        let jump = compiler.emit_jump(OP_JUMP_IF_FALSE, 1);
+        for _ in 0..=u16::MAX {
+            compiler.emit_opcode(OP_NIL, 1);
+        }
+
+        compiler.patch_jump(jump);
+    }
+
+    #[rstest]
+    #[case::empty(0, [0, 0])]
+    #[case::high_byte(256, [0, 1])]
+    #[case::both_bytes(0x0102, [2, 1])]
+    #[case::maximum(65535, [0xff, 0xff])]
+    fn patch_jump_encodes_the_distance_in_little_endian(
+        #[case] distance: usize,
+        #[case] bytes: [u8; 2],
+    ) {
+        let ast = parse("").unwrap();
+        let mut chunk = Chunk::new();
+        let mut compiler = Compiler::new(&ast, &mut chunk);
+        let jump = compiler.emit_jump(OP_JUMP, 1);
+        for _ in 0..distance {
+            compiler.emit_opcode(OP_NIL, 1);
+        }
+        compiler.patch_jump(jump);
+
+        let mut expected = vec![OP_JUMP as u8, bytes[0], bytes[1]];
+        expected.extend(vec![OP_NIL as u8; distance]);
+        assert_eq!(chunk.code(), expected);
+    }
+
+    #[test]
+    fn compile_if_without_else() {
+        let chunk = Compiler::compile_program("if true { 1; }");
+        let expected = [
+            OP_CONST as u8,
+            0,
+            OP_JUMP_IF_FALSE as u8,
+            7,
+            0,
+            OP_POP as u8,
+            OP_CONST as u8,
+            1,
+            OP_POP as u8,
+            OP_JUMP as u8,
+            1,
+            0,
+            OP_POP as u8,
+        ];
+
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_if_with_else() {
+        let chunk = Compiler::compile_program("if true { 1; } else { 2; }");
+        let expected = [
+            OP_CONST as u8,
+            0,
+            OP_JUMP_IF_FALSE as u8,
+            7,
+            0,
+            OP_POP as u8,
+            OP_CONST as u8,
+            1,
+            OP_POP as u8,
+            OP_JUMP as u8,
+            4,
+            0,
+            OP_POP as u8,
+            OP_CONST as u8,
+            2,
+            OP_POP as u8,
+        ];
+
+        assert_eq!(chunk.code(), &expected);
+    }
+
+    #[test]
+    fn compile_preserves_if_statement_lines() {
+        let chunk = Compiler::compile_program("if\ntrue\n{ 1; }\nelse\n{ 2; }");
+        let lines: Vec<_> = (0..chunk.code().len()).map(|i| chunk.get_line(i)).collect();
+
+        assert_eq!(lines, [2, 2, 1, 1, 1, 1, 3, 3, 3, 1, 1, 1, 1, 5, 5, 5]);
     }
 }

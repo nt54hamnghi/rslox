@@ -40,10 +40,24 @@ impl VM {
     }
 
     /// Returns the byte at the instruction pointer, then advances the pointer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the instruction pointer is outside the bytecode.
     fn read_byte(&mut self) -> u8 {
         let byte = self.chunk.code()[self.ip];
         self.ip += 1;
         byte
+    }
+
+    /// Reads a little-endian unsigned 16-bit integer at the instruction pointer,
+    /// returning it as a `usize` and advancing the pointer by two bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if fewer than two bytes remain at the instruction pointer.
+    fn read_u16(&mut self) -> usize {
+        decode_u16_le(&[self.read_byte(), self.read_byte()])
     }
 
     /// Returns the global name whose index is the byte at the instruction
@@ -62,7 +76,7 @@ impl VM {
 
     /// Reads a little-endian constant index and advances the instruction pointer by two bytes.
     fn read_constant_16(&mut self) -> Value {
-        let idx = decode_u16_le(&[self.read_byte(), self.read_byte()]);
+        let idx = self.read_u16();
         self.chunk.values()[idx]
     }
 
@@ -212,8 +226,17 @@ impl VM {
                 let value = self.stack.pop().unwrap();
                 println!("{}", value);
             }
-            OpCode::OP_JUMP_IF_FALSE => todo!(),
-            OpCode::OP_JUMP => todo!(),
+            OpCode::OP_JUMP_IF_FALSE => {
+                let jump = self.read_u16();
+                let cond = self.stack.peek(0).unwrap();
+                if cond.is_falsey() {
+                    self.ip += jump;
+                }
+            }
+            OpCode::OP_JUMP => {
+                let jump = self.read_u16();
+                self.ip += jump;
+            }
             OpCode::OP_RET => todo!(),
         };
 
@@ -817,6 +840,78 @@ mod tests {
         vm.interpret("var a = 1; { var a = 2; a = 3; }").unwrap();
 
         assert_eq!(vm.globals[&intern_str("a")], Value::number(1.0));
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::false_literal(false.into(), 260)]
+    #[case::nil(Value::nil, 260)]
+    #[case::true_literal(true.into(), 2)]
+    #[case::zero(0.0.into(), 2)]
+    fn op_jump_if_false_jumps_only_for_falsey_values(#[case] cond: Value, #[case] ip: usize) {
+        let mut vm = VM::new();
+        // Calling dispatch directly starts ip at the operand. These bytes encode
+        // 258 in little-endian order, so ip advances to 2 or jumps to 2 + 258.
+        vm.chunk.write_byte(0x02, 1);
+        vm.chunk.write_byte(0x01, 1);
+        vm.stack.push(cond).unwrap();
+
+        vm.dispatch(OpCode::OP_JUMP_IF_FALSE).unwrap();
+
+        assert_eq!(vm.ip, ip);
+        assert_eq!(vm.stack.as_slice(), &[cond]);
+    }
+
+    #[test]
+    fn op_jump_advances_from_the_end_of_the_operand() {
+        let mut vm = VM::new();
+        vm.chunk.write_byte(0x02, 1);
+        vm.chunk.write_byte(0x01, 1);
+        vm.stack.push(true.into()).unwrap();
+
+        vm.dispatch(OpCode::OP_JUMP).unwrap();
+
+        assert_eq!(vm.ip, 260);
+        assert_eq!(vm.stack.as_slice(), &[Value::from(true)]);
+    }
+
+    #[test]
+    #[cfg_attr(
+        feature = "trace",
+        ignore = "local instruction formatting is unimplemented"
+    )]
+    fn if_without_else_discards_the_false_condition() {
+        let mut vm = VM::new();
+        vm.interpret("var result; if false {} { var x = 42; result = x; }")
+            .unwrap();
+
+        assert_eq!(vm.globals[&intern_str("result")], Value::number(42.0));
+        assert!(vm.stack.is_empty());
+    }
+
+    #[rstest]
+    #[case::then_branch("true", 11.0)]
+    #[case::else_branch("false", 12.0)]
+    fn if_executes_only_the_selected_branch(#[case] cond: &str, #[case] expected: f64) {
+        let mut vm = VM::new();
+        let source =
+            format!("var x = 0; if {cond} {{ x = x + 1; }} else {{ x = x + 2; }} x = x + 10;");
+        vm.interpret(&source).unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(expected));
+        assert!(vm.stack.is_empty());
+    }
+
+    #[test]
+    fn nested_if_jumps_to_the_inner_else() {
+        let mut vm = VM::new();
+        let source = "var x = 0;
+            if true {
+                if false { x = 1; } else { x = 2; }
+            } else { x = 3; }";
+        vm.interpret(source).unwrap();
+
+        assert_eq!(vm.globals[&intern_str("x")], Value::number(2.0));
         assert!(vm.stack.is_empty());
     }
 }
