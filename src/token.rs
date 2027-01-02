@@ -46,6 +46,8 @@ pub enum TokenKind {
     STAR,
 
     // One or two character tokens.
+    AND,
+    OR,
     BANG,
     BANG_EQUAL,
     EQUAL,
@@ -61,7 +63,6 @@ pub enum TokenKind {
     NUMBER,
 
     // Keywords.
-    AND,
     CLASS,
     ELSE,
     FALSE,
@@ -69,7 +70,6 @@ pub enum TokenKind {
     FUN,
     IF,
     NIL,
-    OR,
     PRINT,
     RETURN,
     SUPER,
@@ -93,6 +93,8 @@ impl Display for TokenKind {
             Self::SEMICOLON => ";",
             Self::SLASH => "/",
             Self::STAR => "*",
+            Self::AND => "&&",
+            Self::OR => "||",
             Self::BANG => "!",
             Self::BANG_EQUAL => "!=",
             Self::EQUAL => "=",
@@ -104,7 +106,6 @@ impl Display for TokenKind {
             Self::IDENTIFIER => "identifier",
             Self::STRING => "string",
             Self::NUMBER => "number",
-            Self::AND => "and",
             Self::CLASS => "class",
             Self::ELSE => "else",
             Self::FALSE => "false",
@@ -112,7 +113,6 @@ impl Display for TokenKind {
             Self::FUN => "fun",
             Self::IF => "if",
             Self::NIL => "nil",
-            Self::OR => "or",
             Self::PRINT => "print",
             Self::RETURN => "return",
             Self::SUPER => "super",
@@ -144,5 +144,48 @@ mod tests {
         assert_eq!(token.lexeme(), lexeme);
         assert_eq!(token.kind(), kind);
         assert_eq!(token.line(), line);
+    }
+
+    #[rstest]
+    #[case::left_paren(TokenKind::LEFT_PAREN, "(")]
+    #[case::right_paren(TokenKind::RIGHT_PAREN, ")")]
+    #[case::left_brace(TokenKind::LEFT_BRACE, "{")]
+    #[case::right_brace(TokenKind::RIGHT_BRACE, "}")]
+    #[case::comma(TokenKind::COMMA, ",")]
+    #[case::dot(TokenKind::DOT, ".")]
+    #[case::minus(TokenKind::MINUS, "-")]
+    #[case::plus(TokenKind::PLUS, "+")]
+    #[case::semicolon(TokenKind::SEMICOLON, ";")]
+    #[case::slash(TokenKind::SLASH, "/")]
+    #[case::star(TokenKind::STAR, "*")]
+    #[case::and(TokenKind::AND, "&&")]
+    #[case::or(TokenKind::OR, "||")]
+    #[case::bang(TokenKind::BANG, "!")]
+    #[case::bang_equal(TokenKind::BANG_EQUAL, "!=")]
+    #[case::equal(TokenKind::EQUAL, "=")]
+    #[case::equal_equal(TokenKind::EQUAL_EQUAL, "==")]
+    #[case::greater(TokenKind::GREATER, ">")]
+    #[case::greater_equal(TokenKind::GREATER_EQUAL, ">=")]
+    #[case::less(TokenKind::LESS, "<")]
+    #[case::less_equal(TokenKind::LESS_EQUAL, "<=")]
+    #[case::identifier(TokenKind::IDENTIFIER, "identifier")]
+    #[case::string(TokenKind::STRING, "string")]
+    #[case::number(TokenKind::NUMBER, "number")]
+    #[case::class_keyword(TokenKind::CLASS, "class")]
+    #[case::else_keyword(TokenKind::ELSE, "else")]
+    #[case::false_keyword(TokenKind::FALSE, "false")]
+    #[case::for_keyword(TokenKind::FOR, "for")]
+    #[case::fun_keyword(TokenKind::FUN, "fun")]
+    #[case::if_keyword(TokenKind::IF, "if")]
+    #[case::nil_keyword(TokenKind::NIL, "nil")]
+    #[case::print_keyword(TokenKind::PRINT, "print")]
+    #[case::return_keyword(TokenKind::RETURN, "return")]
+    #[case::super_keyword(TokenKind::SUPER, "super")]
+    #[case::this_keyword(TokenKind::THIS, "this")]
+    #[case::true_keyword(TokenKind::TRUE, "true")]
+    #[case::var_keyword(TokenKind::VAR, "var")]
+    #[case::while_keyword(TokenKind::WHILE, "while")]
+    fn token_kind_displays_expected_text(#[case] kind: TokenKind, #[case] expected: &str) {
+        assert_eq!(kind.to_string(), expected);
     }
 }

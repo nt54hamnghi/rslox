@@ -32,6 +32,20 @@ impl<'src> Iterator for Scanner<'src> {
             '+' => self.make_token(TokenKind::PLUS),
             '-' => self.make_token(TokenKind::MINUS),
             '*' => self.make_token(TokenKind::STAR),
+            '|' => {
+                let Some(_) = self.next_char_eq('|') else {
+                    let err = located!("expected '||' for logical OR, found '|'", self.line);
+                    return Some(Err(err.into()));
+                };
+                self.make_token_len(TokenKind::OR, 2)
+            }
+            '&' => {
+                let Some(_) = self.next_char_eq('&') else {
+                    let err = located!("expected '&&' for logical AND, found '&'", self.line);
+                    return Some(Err(err.into()));
+                };
+                self.make_token_len(TokenKind::AND, 2)
+            }
             '/' => match self.next_char_eq('/') {
                 Some(_) => {
                     self.skip_chars_while(|c| c != '\n');
@@ -163,7 +177,6 @@ impl<'src> Scanner<'src> {
         let last = self.skip_chars_while(|c| c == '_' || c.is_ascii_alphanumeric());
         let offset = last.map(|i| i.0).unwrap_or(self.offset);
         let kind = match &self.source[self.offset..offset + 1] {
-            "and" => TokenKind::AND,
             "class" => TokenKind::CLASS,
             "else" => TokenKind::ELSE,
             "false" => TokenKind::FALSE,
@@ -171,7 +184,6 @@ impl<'src> Scanner<'src> {
             "fun" => TokenKind::FUN,
             "if" => TokenKind::IF,
             "nil" => TokenKind::NIL,
-            "or" => TokenKind::OR,
             "print" => TokenKind::PRINT,
             "return" => TokenKind::RETURN,
             "super" => TokenKind::SUPER,
@@ -235,6 +247,8 @@ mod tests {
     }
 
     #[rstest]
+    #[case::and("&&", TokenKind::AND)]
+    #[case::or("||", TokenKind::OR)]
     #[case::bang("!", TokenKind::BANG)]
     #[case::bang_equal("!=", TokenKind::BANG_EQUAL)]
     #[case::equal("=", TokenKind::EQUAL)]
@@ -407,7 +421,6 @@ mod tests {
     }
 
     #[rstest]
-    #[case::and("and", TokenKind::AND)]
     #[case::class("class", TokenKind::CLASS)]
     #[case::else_keyword("else", TokenKind::ELSE)]
     #[case::false_keyword("false", TokenKind::FALSE)]
@@ -415,7 +428,6 @@ mod tests {
     #[case::fun("fun", TokenKind::FUN)]
     #[case::if_keyword("if", TokenKind::IF)]
     #[case::nil("nil", TokenKind::NIL)]
-    #[case::or("or", TokenKind::OR)]
     #[case::print("print", TokenKind::PRINT)]
     #[case::return_keyword("return", TokenKind::RETURN)]
     #[case::super_keyword("super", TokenKind::SUPER)]
@@ -434,6 +446,8 @@ mod tests {
     #[rstest]
     #[case::single_letter("a", 1, "a")]
     #[case::lowercase("hello", 1, "hello")]
+    #[case::and("and", 1, "and")]
+    #[case::or("or", 1, "or")]
     #[case::uppercase("HELLO", 1, "HELLO")]
     #[case::mixed_case("helloWorld", 1, "helloWorld")]
     #[case::with_digits("hello123", 1, "hello123")]
@@ -459,5 +473,18 @@ mod tests {
         assert!(scanner.next().is_none());
 
         assert_eq!(token, Token::new(lexeme, TokenKind::IDENTIFIER, line));
+    }
+
+    #[rstest]
+    #[case::and("\n&", "expected '&&' for logical AND, found '&'")]
+    #[case::or("\n|", "expected '||' for logical OR, found '|'")]
+    fn scanner_next_reports_incomplete_logical_operator(
+        #[case] source: &str,
+        #[case] expected: &str,
+    ) {
+        let mut scanner = Scanner::new(source);
+        let err = scanner.next().unwrap().unwrap_err();
+        assert_located::<StringError>(err, 2, expected);
+        assert!(scanner.next().is_none());
     }
 }
